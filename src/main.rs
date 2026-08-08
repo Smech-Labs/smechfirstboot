@@ -14,8 +14,12 @@
 mod args;
 mod atomic;
 mod datasource;
+mod ids;
+mod interpret;
+mod map;
 mod mount;
 mod sink;
+mod userdb;
 
 use std::io;
 use std::path::Path;
@@ -69,6 +73,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Mode::OrderingProbe => ordering_probe(&args),
+        Mode::RunCommands => run_commands(&args),
 
         Mode::Dump => match acquire_seed(&args)? {
             Some((seed, held)) => {
@@ -91,7 +96,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         // exiting 0 having provisioned nothing: a silent success here is
         // indistinguishable, from the outside, from a seed that was read and
         // found empty.
-        Mode::Run => Err("no mapping table yet; keywords land with M3".into()),
+        Mode::Run => provision(&args),
     }
 }
 
@@ -144,6 +149,104 @@ fn acquire_from(path: &Path, root: &Path) -> io::Result<(Seed, Option<mount::Mou
         )
     })?;
     Ok((seed, Some(held)))
+}
+
+/// Read the seed, map it, write the result.
+///
+/// "Fail loud, boot anyway" (PLAN.md 9) is expressed in two places: the unit
+/// is only `Wants`ed by `sysinit.target` so a non-zero exit here never blocks
+/// the boot, and no output is written until the whole document has parsed --
+/// so a parse error cannot leave a half-applied user record.
+fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let Some((seed, held)) = acquire_seed(args)? else {
+        // Not an error. An instance booted with no seed attached is a normal
+        // thing, and PLAN.md 5.3 has this running on every boot.
+        eprintln!("<5>instance-setup: no seed found, nothing to do");
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    let user_data = seed.user_data.clone();
+    // Release the seed before writing anything: the documents are in memory,
+    // and PLAN.md 9 wants a hostile filesystem unmounted at the first moment
+    // it is no longer needed.
+    if let Some(held) = held {
+        held.unmount()?;
+    }
+
+    let Some(user_data) = user_data else {
+        eprintln!("<5>instance-setup: seed carries no user-data, nothing to map");
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    // Bytes off an unauthenticated medium are not necessarily UTF-8.
+    let text = String::from_utf8(user_data)
+        .map_err(|_| "user-data is not valid UTF-8".to_string())?;
+
+    if text.starts_with("#!") {
+        // M5 gives shell-script user-data a generated oneshot to run in.
+        eprintln!("<4>instance-setup: script user-data lands with M5, skipped");
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let cfg = interpret::cloud_config::CloudConfig::parse(&text)?;
+    let mapped = map::map(&cfg, &args.root);
+
+    for w in &mapped.warnings {
+        eprintln!("<4>instance-setup: {w}");
+    }
+
+    let written = sink::Sink::new(&args.root).apply(&mapped.outputs)?;
+    for p in &written {
+        eprintln!("<6>instance-setup: wrote {}", p.display());
+    }
+    eprintln!(
+        "<6>instance-setup: {} file(s) written, {} warning(s)",
+        written.len(),
+        mapped.warnings.len()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Execute the commands a previous `--run` derived from the seed.
+///
+/// A failing command is logged and the rest still run. PLAN.md 9: fail loud,
+/// boot anyway -- and 4.2 says the same for `packages` specifically. A seed
+/// asking for something impossible must not cost the operator the instance.
+fn run_commands(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let commands = sink::Sink::new(&args.root).read_commands()?;
+    if commands.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut failed = 0;
+    for argv in &commands {
+        let Some((program, rest)) = argv.split_first() else {
+            continue;
+        };
+        // argv, never a shell: every element here came from an unauthenticated
+        // seed.
+        match std::process::Command::new(program).args(rest).status() {
+            Ok(st) if st.success() => eprintln!("<6>instance-setup: ran {program}"),
+            Ok(st) => {
+                failed += 1;
+                eprintln!("<4>instance-setup: {program} exited {st}");
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("<4>instance-setup: {program} did not start: {e}");
+            }
+        }
+    }
+
+    if failed > 0 {
+        eprintln!(
+            "<4>instance-setup: {failed} of {} seed command(s) failed; continuing",
+            commands.len()
+        );
+    }
+    // Success even with failures: the unit failing would be noise on a console
+    // that matters, and there is nothing for systemd to retry.
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Write the probe credential and report where it went.

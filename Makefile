@@ -20,6 +20,8 @@ BINDIR   ?= $(PREFIX)/bin
 UNITDIR  ?= $(PREFIX)/lib/systemd/system
 MANDIR   ?= $(PREFIX)/share/man
 DOCDIR   ?= $(PREFIX)/share/doc/$(NAME)
+# The stock sshd_config Includes this directory. See sshd/ and DESIGN.md 8.4.
+SSHDCONFDIR ?= /etc/ssh/sshd_config.d
 
 CARGO   ?= cargo
 INSTALL ?= install
@@ -109,6 +111,10 @@ install: build
 		test -e "$$f" || continue; \
 		$(INSTALL) -D -m 0644 "$$f" $(DESTDIR)$(UNITDIR)/$${f#systemd/} || exit 1; \
 	done
+	@for f in sshd/*.conf; do \
+		test -e "$$f" || continue; \
+		$(INSTALL) -D -m 0644 "$$f" $(DESTDIR)$(SSHDCONFDIR)/$${f#sshd/} || exit 1; \
+	done
 	@for f in man/*.[0-9]; do \
 		test -e "$$f" || continue; \
 		sec=$${f##*.}; \
@@ -158,7 +164,7 @@ help:
 	@echo "  build          cargo build --release"
 	@echo "  test           cargo test"
 	@echo "  clippy         lint, warnings as errors"
-	@echo "  install        DESTDIR/PREFIX install: binary, units, man"
+	@echo "  install        DESTDIR/PREFIX install: binary, units, sshd drop-in, man"
 	@echo "  man            regenerate man pages from markdown (maintainer only)"
 	@echo "  man-check      fail if the committed roff is stale"
 	@echo "  man-read       page through each rendered page"

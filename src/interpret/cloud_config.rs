@@ -1,0 +1,483 @@
+//! cloud-config YAML into an internal document, hand-mapped.
+//!
+//! Hand-mapped rather than derived, per docs/DESIGN.md section 2. The keyword
+//! set is small, fixed, and explicitly not meant to grow (PLAN.md 4.5), and
+//! doing it by hand makes "warn on unknown key and continue" a precise thing
+//! this module decides rather than a serde attribute nobody reads.
+//!
+//! Everything here is total: no input, however malformed, produces a panic or
+//! a partial document. The seed is unauthenticated and this runs as root
+//! (PLAN.md 9), so a key of the wrong shape is a warning and a skip, never an
+//! abort and never a half-applied record.
+
+use yaml_rust2::{Yaml, YamlLoader};
+
+/// A parsed cloud-config document.
+///
+/// Absent is not the same as empty for `hostname`, which is why it is an
+/// `Option`; for the lists it is, so they are plain `Vec`s.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CloudConfig {
+    pub users: Vec<User>,
+    pub groups: Vec<Group>,
+    /// Top-level `ssh_authorized_keys`, which apply to the first user.
+    pub ssh_authorized_keys: Vec<String>,
+    pub hostname: Option<String>,
+    /// Every key skipped, and why. Reported by the caller; never fatal.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct User {
+    pub name: String,
+    /// Explicit ids from the seed. Absent for most seeds; `ids.rs` allocates.
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+    /// `gecos` in cloud-config, `realName` in a systemd user record.
+    pub gecos: Option<String>,
+    pub homedir: Option<String>,
+    pub shell: Option<String>,
+    pub primary_group: Option<String>,
+    /// Supplementary groups. cloud-config allows a comma-separated string or
+    /// a list; both land here as a list.
+    pub groups: Vec<String>,
+    /// A password *hash*, never a plaintext password.
+    pub passwd: Option<String>,
+    /// `lock-passwd: true` means the account has no usable password. The
+    /// default, per PLAN.md 2.2, is locked.
+    pub lock_passwd: bool,
+    pub ssh_authorized_keys: Vec<String>,
+    /// Raw sudoers lines. The account name is prepended by the mapping layer,
+    /// as `ucd` did (`docs/cloud-config.5.md:185`).
+    pub sudo: Vec<String>,
+    pub system: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Group {
+    pub name: String,
+    pub gid: Option<u32>,
+    pub members: Vec<String>,
+}
+
+/// Keys this milestone implements. Anything else is warned about and skipped.
+///
+/// Listed rather than inferred so that adding a keyword is a visible edit here
+/// and in `map.rs`, which is the point of PLAN.md 4.5.
+const KNOWN_KEYS: &[&str] = &[
+    // M3, implemented
+    "users",
+    "groups",
+    "ssh_authorized_keys",
+    "hostname",
+    "fqdn",
+    // Later milestones. Recognised so an operator's seed does not produce a
+    // warning for something that is coming, but not yet acted on.
+    "write_files",
+    "envar",
+    "service",
+    "runcmd",
+    "fbootcmd",
+    "packages",
+    "package_upgrade",
+    "wait-for-network",
+];
+
+impl CloudConfig {
+    /// Parse `input` as cloud-config.
+    ///
+    /// A document that is not a YAML mapping is an error: that is a malformed
+    /// seed rather than an empty one, and PLAN.md 9 wants it logged loudly
+    /// instead of silently provisioning nothing.
+    pub fn parse(input: &str) -> Result<CloudConfig, String> {
+        let docs = YamlLoader::load_from_str(input).map_err(|e| format!("cloud-config: {e}"))?;
+
+        // An empty document is legitimate: a seed may carry an empty
+        // user-data file, and that is not an error.
+        let Some(doc) = docs.first() else {
+            return Ok(CloudConfig::default());
+        };
+        if matches!(doc, Yaml::Null | Yaml::BadValue) {
+            return Ok(CloudConfig::default());
+        }
+
+        let Some(map) = doc.as_hash() else {
+            return Err("cloud-config: top level is not a mapping".into());
+        };
+
+        let mut cfg = CloudConfig::default();
+        if docs.len() > 1 {
+            cfg.warnings.push(format!(
+                "{} extra YAML documents after the first were ignored",
+                docs.len() - 1
+            ));
+        }
+
+        for (key, value) in map {
+            let Some(key) = key.as_str() else {
+                cfg.warnings.push("a non-string key was ignored".into());
+                continue;
+            };
+
+            match key {
+                "users" => cfg.parse_users(value),
+                "groups" => cfg.parse_groups(value),
+                "ssh_authorized_keys" => {
+                    cfg.ssh_authorized_keys = string_list(value);
+                    if cfg.ssh_authorized_keys.is_empty() {
+                        cfg.warnings
+                            .push("ssh_authorized_keys: not a list of strings".into());
+                    }
+                }
+                // `fqdn` is the conventional spelling in much cloud tooling and
+                // means the same thing here. First one wins.
+                "hostname" | "fqdn" => match value.as_str() {
+                    Some(h) if !h.is_empty() => {
+                        if cfg.hostname.is_none() {
+                            cfg.hostname = Some(h.to_string());
+                        }
+                    }
+                    _ => cfg.warnings.push(format!("{key}: not a non-empty string")),
+                },
+                k if KNOWN_KEYS.contains(&k) => {
+                    cfg.warnings
+                        .push(format!("{k}: recognised but not implemented yet, skipped"));
+                }
+                k => cfg.warnings.push(format!("{k}: unknown keyword, skipped")),
+            }
+        }
+
+        Ok(cfg)
+    }
+
+    fn parse_users(&mut self, value: &Yaml) {
+        let Some(items) = value.as_vec() else {
+            self.warnings.push("users: not a list".into());
+            return;
+        };
+
+        for (i, item) in items.iter().enumerate() {
+            // cloud-init allows the literal "default" as the first entry. We
+            // have no baked default user to refer to, so say so rather than
+            // silently producing nothing.
+            if item.as_str() == Some("default") {
+                self.warnings
+                    .push("users: \"default\" has no meaning here, skipped".into());
+                continue;
+            }
+            let Some(map) = item.as_hash() else {
+                self.warnings.push(format!("users[{i}]: not a mapping"));
+                continue;
+            };
+            match Self::parse_user(map) {
+                Ok(u) => self.users.push(u),
+                Err(e) => self.warnings.push(format!("users[{i}]: {e}")),
+            }
+        }
+    }
+
+    fn parse_user(map: &yaml_rust2::yaml::Hash) -> Result<User, String> {
+        let mut u = User {
+            // PLAN.md 2.2: a seeded account is locked by default, and gets a
+            // password only if the seed supplies a hash.
+            lock_passwd: true,
+            ..User::default()
+        };
+
+        for (key, value) in map {
+            let Some(key) = key.as_str() else { continue };
+            match key {
+                "name" => u.name = value.as_str().unwrap_or_default().to_string(),
+                "uid" => u.uid = small_id(value),
+                "gid" => u.gid = small_id(value),
+                "gecos" => u.gecos = non_empty(value),
+                "homedir" => u.homedir = non_empty(value),
+                "shell" => u.shell = non_empty(value),
+                "primary-group" => u.primary_group = non_empty(value),
+                "groups" => u.groups = string_list(value),
+                "passwd" => u.passwd = non_empty(value),
+                "lock-passwd" => u.lock_passwd = value.as_bool().unwrap_or(true),
+                "ssh-authorized-keys" => u.ssh_authorized_keys = string_list(value),
+                "sudo" => u.sudo = string_list(value),
+                "system" => u.system = value.as_bool().unwrap_or(false),
+                // Everything ucd accepted but that has no systemd user record
+                // equivalent. Accepted silently rather than warned about: they
+                // are valid cloud-config, and warning per user per key would
+                // bury the warnings that matter.
+                "no-create-home" | "no-user-group" | "no-log-init" | "inactive"
+                | "expiredate" | "ssh-import-id" | "selinux-user" => {}
+                _ => return Err(format!("unknown key {key:?}")),
+            }
+        }
+
+        if u.name.is_empty() {
+            return Err("no name".into());
+        }
+        Ok(u)
+    }
+
+    fn parse_groups(&mut self, value: &Yaml) {
+        // cloud-config allows both `groups: [a, b]` and
+        // `groups: [{a: [member]}, b]`. Accept both.
+        let Some(items) = value.as_vec() else {
+            self.warnings.push("groups: not a list".into());
+            return;
+        };
+
+        for (i, item) in items.iter().enumerate() {
+            if let Some(name) = item.as_str() {
+                self.groups.push(Group {
+                    name: name.to_string(),
+                    gid: None,
+                    members: Vec::new(),
+                });
+            } else if let Some(map) = item.as_hash() {
+                for (name, members) in map {
+                    match name.as_str() {
+                        Some(name) if !name.is_empty() => self.groups.push(Group {
+                            name: name.to_string(),
+                            gid: None,
+                            members: string_list(members),
+                        }),
+                        _ => self.warnings.push(format!("groups[{i}]: bad group name")),
+                    }
+                }
+            } else {
+                self.warnings
+                    .push(format!("groups[{i}]: not a name or a mapping"));
+            }
+        }
+    }
+}
+
+/// A uid or gid from the seed. Out-of-range values are dropped rather than
+/// truncated: a seed asking for uid 2^40 is malformed, and silently wrapping
+/// it into a valid id would assign an account somebody else's number.
+fn small_id(value: &Yaml) -> Option<u32> {
+    u32::try_from(value.as_i64()?).ok()
+}
+
+fn non_empty(value: &Yaml) -> Option<String> {
+    match value.as_str() {
+        Some(s) if !s.is_empty() => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+/// A list of strings from either a YAML list or a comma-separated scalar.
+///
+/// cloud-config uses both spellings interchangeably -- `groups: users` and
+/// `groups: [users, wheel]` are both idiomatic, and ucd's own example file
+/// nests a list inside a list under `sudo`. Flattening one level accepts that
+/// without a special case per key.
+fn string_list(value: &Yaml) -> Vec<String> {
+    match value {
+        Yaml::String(s) => s
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Yaml::Array(items) => items
+            .iter()
+            .flat_map(|item| match item {
+                Yaml::Array(_) => string_list(item),
+                Yaml::String(s) if !s.is_empty() => vec![s.clone()],
+                _ => Vec::new(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> CloudConfig {
+        CloudConfig::parse(s).expect("parse")
+    }
+
+    #[test]
+    fn an_empty_document_is_not_an_error() {
+        assert_eq!(parse(""), CloudConfig::default());
+        assert_eq!(parse("#cloud-config\n"), CloudConfig::default());
+        assert_eq!(parse("---\n"), CloudConfig::default());
+    }
+
+    #[test]
+    fn a_scalar_document_is_an_error() {
+        assert!(CloudConfig::parse("just a string").is_err());
+        assert!(CloudConfig::parse("- a\n- b\n").is_err());
+    }
+
+    #[test]
+    fn malformed_yaml_is_an_error_not_a_panic() {
+        assert!(CloudConfig::parse("users:\n  - name: a\n   bad indent\n").is_err());
+        assert!(CloudConfig::parse("\"unterminated").is_err());
+    }
+
+    #[test]
+    fn parses_hostname() {
+        assert_eq!(parse("hostname: web-01\n").hostname.as_deref(), Some("web-01"));
+        assert_eq!(parse("fqdn: web-01.example\n").hostname.as_deref(), Some("web-01.example"));
+    }
+
+    #[test]
+    fn an_empty_hostname_warns_rather_than_setting_one() {
+        let c = parse("hostname: \"\"\n");
+        assert!(c.hostname.is_none());
+        assert_eq!(c.warnings.len(), 1);
+    }
+
+    /// PLAN.md 4.3: an unknown keyword warns and is skipped, never fails a
+    /// boot. Both halves matter, so assert both.
+    #[test]
+    fn an_unknown_keyword_warns_and_does_not_fail() {
+        let c = parse("apt_sources:\n  - source: ppa:x\nhostname: h\n");
+        assert_eq!(c.hostname.as_deref(), Some("h"));
+        assert_eq!(c.warnings, vec!["apt_sources: unknown keyword, skipped"]);
+    }
+
+    /// packages is in scope but lands in M5; it must not read as unknown.
+    #[test]
+    fn a_known_but_unimplemented_keyword_says_so() {
+        let c = parse("packages:\n  - vim\n");
+        assert!(c.warnings[0].contains("not implemented yet"), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn parses_the_ucd_users_example() {
+        // Trimmed from clr-cloud-init examples/users.yaml -- the keys that
+        // survive into a systemd user record.
+        let c = parse(
+            r#"
+users:
+  - name: foobar
+    gecos: Foo B. Bar
+    homedir: /home/foobar
+    primary-group: foobar
+    groups: users
+    lock-passwd: false
+    passwd: $6$j212wezy$7H
+    ssh-authorized-keys:
+      - ssh-rsa AAAAB3Nza
+      - ssh-rsa AAAAB3Nzb
+    sudo:
+      - [ "ALL=(ALL) NOPASSWD:ALL", "ALL=(ALL) NOPASSWD:/bin/mysql" ]
+      - ALL=(ALL) NOPASSWD:ALL
+    system: true
+    no-create-home: true
+    expiredate: 2015-12-31
+"#,
+        );
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        let u = &c.users[0];
+        assert_eq!(u.name, "foobar");
+        assert_eq!(u.gecos.as_deref(), Some("Foo B. Bar"));
+        assert_eq!(u.homedir.as_deref(), Some("/home/foobar"));
+        assert_eq!(u.primary_group.as_deref(), Some("foobar"));
+        assert_eq!(u.groups, vec!["users"]);
+        assert!(!u.lock_passwd);
+        assert_eq!(u.passwd.as_deref(), Some("$6$j212wezy$7H"));
+        assert_eq!(u.ssh_authorized_keys.len(), 2);
+        assert!(u.system);
+        // The nested list under sudo is flattened, so all three lines survive.
+        assert_eq!(
+            u.sudo,
+            vec![
+                "ALL=(ALL) NOPASSWD:ALL",
+                "ALL=(ALL) NOPASSWD:/bin/mysql",
+                "ALL=(ALL) NOPASSWD:ALL",
+            ]
+        );
+    }
+
+    /// PLAN.md section 12 decision 1: no sudo unless the seed asks, and locked
+    /// unless the seed supplies a hash.
+    #[test]
+    fn a_user_defaults_to_locked_with_no_sudo() {
+        let c = parse("users:\n  - name: op\n");
+        let u = &c.users[0];
+        assert!(u.lock_passwd);
+        assert!(u.sudo.is_empty());
+        assert!(u.passwd.is_none());
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn groups_accept_both_spellings() {
+        let c = parse("groups:\n  - admins\n  - devs: [alice, bob]\n");
+        assert_eq!(c.groups[0].name, "admins");
+        assert!(c.groups[0].members.is_empty());
+        assert_eq!(c.groups[1].name, "devs");
+        assert_eq!(c.groups[1].members, vec!["alice", "bob"]);
+    }
+
+    #[test]
+    fn comma_separated_and_list_groups_are_the_same() {
+        let a = parse("users:\n  - name: op\n    groups: wheel, users\n");
+        let b = parse("users:\n  - name: op\n    groups: [wheel, users]\n");
+        assert_eq!(a.users[0].groups, vec!["wheel", "users"]);
+        assert_eq!(a.users[0].groups, b.users[0].groups);
+    }
+
+    #[test]
+    fn a_user_without_a_name_is_skipped_not_fatal() {
+        let c = parse("users:\n  - gecos: nameless\n  - name: ok\n");
+        assert_eq!(c.users.len(), 1);
+        assert_eq!(c.users[0].name, "ok");
+        assert!(c.warnings[0].contains("no name"), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn the_literal_default_user_is_reported_not_silently_dropped() {
+        let c = parse("users:\n  - default\n  - name: op\n");
+        assert_eq!(c.users.len(), 1);
+        assert!(c.warnings[0].contains("default"), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn top_level_ssh_authorized_keys() {
+        let c = parse("ssh_authorized_keys:\n  - ssh-ed25519 AAAA\n");
+        assert_eq!(c.ssh_authorized_keys, vec!["ssh-ed25519 AAAA"]);
+    }
+
+    #[test]
+    fn extra_documents_are_reported() {
+        let c = parse("hostname: a\n---\nhostname: b\n");
+        assert_eq!(c.hostname.as_deref(), Some("a"));
+        assert!(c.warnings[0].contains("extra YAML documents"), "{:?}", c.warnings);
+    }
+
+    /// The parser consumes attacker-controlled bytes as root. It may reject
+    /// anything, but it may not panic or hang. A cheap stand-in for the
+    /// property test PLAN.md 10 asks for.
+    #[test]
+    fn hostile_input_never_panics() {
+        let cases: &[&[u8]] = &[
+            b"users:\n  - name: [not, a, string]\n",
+            b"users: {}\n",
+            b"groups: 5\n",
+            b"hostname: [a]\n",
+            b"ssh_authorized_keys: 42\n",
+            b"users:\n  - name: \xff\xfe\n",
+            b"\x00\x00\x00",
+            b"!!python/object:os.system\n",
+            b"a: &x [*x]\n",
+            b"users:\n  - name: ok\n    sudo: {a: b}\n",
+        ];
+        for raw in cases {
+            let s = String::from_utf8_lossy(raw);
+            // Either outcome is fine; not returning is not.
+            let _ = CloudConfig::parse(&s);
+        }
+    }
+
+    /// Deeply nested input must not blow the stack.
+    #[test]
+    fn deep_nesting_does_not_overflow() {
+        let deep = format!("a: {}{}", "[".repeat(300), "]".repeat(300));
+        let _ = CloudConfig::parse(&deep);
+    }
+}

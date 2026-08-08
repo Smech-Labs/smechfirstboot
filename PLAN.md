@@ -121,6 +121,7 @@ checked and every one of `ucd`'s modules now has a systemd executor.
 | `packages` | a generated oneshot running `pkg install`, post-network. See 4.2 |
 | `package_upgrade` | a generated oneshot running `pkg upgrade`, post-network |
 | `sudo` (per-user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
+| ssh login | needs the sshd `AuthorizedKeysCommand` drop-in this ships. See 3.3 |
 
 Plus `--fix-disk`, which `systemd-repart` and `systemd-growfs` now do
 declaratively and better.
@@ -159,6 +160,22 @@ came up with no static device nodes in `/dev` and nothing reported an error.
 
 Nothing can be both after the seed device and before `sysusers`. Users and
 groups go through `userdb.user.<name>` and `userdb.group.<name>` only.
+
+### 3.3 Three more M3 findings
+
+All from real boots, all in `docs/DESIGN.md` section 8.
+
+- **`runcmd` cannot be a generated unit.** A unit written into
+  `/run/systemd/system` mid-boot loads and never starts: `multi-user.target`
+  resolved its dependencies at the start of the boot. A generator cannot help
+  either -- generators run before local storage. So the command unit is static
+  and ships in the image, and the seed supplies only its argument list.
+- **userdb records need `uid`/`gid`.** systemd allocates for neither static nor
+  transient records, and one malformed record fails the entire load -- every
+  other user in the seed with it. `src/ids.rs` allocates.
+- **sshd does not consult userdb by default**, so `ssh_authorized_keys` is
+  inert without an `AuthorizedKeysCommand` drop-in. That drop-in now ships in
+  `sshd/`. Without it the locked-root posture silently does not work.
 
 ### 3.2 `hostname` has no credential path -- decided 2026-08-08
 

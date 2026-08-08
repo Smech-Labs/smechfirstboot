@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::atomic;
+use crate::map::Output;
 
 /// Credential store for unencrypted credentials, relative to the sink root.
 ///
@@ -31,8 +32,25 @@ const CREDSTORE_DIR_MODE: u32 = 0o700;
 /// read-only to root and nothing else.
 const CREDENTIAL_MODE: u32 = 0o400;
 
+/// Commands the seed asked for, as JSON: an array of argv arrays.
+///
+/// **Data, not a unit.** PLAN.md 3 says `runcmd` maps to "a generated oneshot
+/// unit", and that was tried first -- writing the unit into
+/// `/run/systemd/system` plus a `multi-user.target.wants` symlink, the way a
+/// generator does. It does not work, and it fails quietly: the unit loads as
+/// `enabled-runtime` and then sits at `inactive (dead)` forever, because
+/// `multi-user.target`'s dependencies were resolved when it was loaded at the
+/// start of the boot, long before this runs. A generator cannot help either --
+/// generators run before local storage, so the seed is not readable yet.
+///
+/// So the unit is static and ships in the image, enabled at install time when
+/// enabling still means something, and the seed supplies only its argument
+/// list. See docs/DESIGN.md 8.3.
+const COMMAND_FILE: &str = "run/instance-setup/commands.json";
+
 pub struct Sink {
     credstore: PathBuf,
+    command_file: PathBuf,
 }
 
 impl Sink {
@@ -41,6 +59,7 @@ impl Sink {
     pub fn new(root: &Path) -> Sink {
         Sink {
             credstore: root.join(CREDSTORE),
+            command_file: root.join(COMMAND_FILE),
         }
     }
 
@@ -69,6 +88,65 @@ impl Sink {
         atomic::write(&path, value)?;
         set_mode(&path, CREDENTIAL_MODE)?;
         Ok(path)
+    }
+
+    /// Write everything the mapping layer produced.
+    ///
+    /// The `tmpfiles.extra` lines are aggregated into one credential because
+    /// systemd imports a credential of that *name*, not a directory of them --
+    /// writing one per keyword would leave only the last.
+    ///
+    /// Returns the paths written, for logging.
+    pub fn apply(&self, outputs: &[Output]) -> io::Result<Vec<PathBuf>> {
+        let mut written = Vec::new();
+        let mut tmpfiles = String::new();
+        let mut commands = Vec::new();
+
+        for out in outputs {
+            match out {
+                Output::Credential { name, value } => {
+                    written.push(self.write_credential(name, value.as_bytes())?);
+                }
+                Output::Tmpfiles(line) => tmpfiles.push_str(line),
+                Output::Command(argv) => commands.push(argv.clone()),
+            }
+        }
+
+        if !tmpfiles.is_empty() {
+            written.push(self.write_credential("tmpfiles.extra", tmpfiles.as_bytes())?);
+        }
+        if !commands.is_empty() {
+            written.push(self.write_commands(&commands)?);
+        }
+        Ok(written)
+    }
+
+    /// Write the command list the static unit will execute.
+    ///
+    /// JSON rather than a shell script: PLAN.md 4.2 requires these to reach
+    /// the kernel as argv and never through a shell, and a file of argv arrays
+    /// is the shape that makes that impossible to get wrong later.
+    fn write_commands(&self, commands: &[Vec<String>]) -> io::Result<PathBuf> {
+        let body = serde_json::to_string_pretty(commands)
+            .map_err(io::Error::other)?
+            + "\n";
+        let dir = self
+            .command_file
+            .parent()
+            .ok_or_else(|| io::Error::other("command file has no parent"))?;
+        ensure_dir(dir, 0o755)?;
+        atomic::write(&self.command_file, body.as_bytes())?;
+        set_mode(&self.command_file, 0o600)?;
+        Ok(self.command_file.clone())
+    }
+
+    /// The commands a previous run wrote, if any. Empty when there is no file.
+    pub fn read_commands(&self) -> io::Result<Vec<Vec<String>>> {
+        match std::fs::read(&self.command_file) {
+            Ok(b) => serde_json::from_slice(&b).map_err(io::Error::other),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -134,6 +212,45 @@ mod tests {
     fn mode_of(p: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(p).expect("stat").permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn commands_round_trip_as_argv() {
+        let s = Scratch::new("cmds");
+        let sink = Sink::new(&s.0);
+        assert!(sink.read_commands().expect("empty").is_empty());
+
+        let cmds = vec![vec![
+            "/usr/bin/hostnamectl".to_string(),
+            "hostname".to_string(),
+            "a b; rm -rf /".to_string(),
+        ]];
+        sink.apply(&[Output::Command(cmds[0].clone())]).expect("apply");
+        // Whitespace and metacharacters survive as one argv element, which is
+        // the whole reason this is JSON and not a shell script.
+        assert_eq!(sink.read_commands().expect("read"), cmds);
+    }
+
+    #[test]
+    fn tmpfiles_lines_are_aggregated_into_one_credential() {
+        let s = Scratch::new("agg");
+        let sink = Sink::new(&s.0);
+        sink.apply(&[
+            Output::Tmpfiles("f+ /a 0644 root root - x\n".into()),
+            Output::Tmpfiles("f+ /b 0644 root root - y\n".into()),
+        ])
+        .expect("apply");
+        let body = std::fs::read_to_string(sink.credential_path("tmpfiles.extra")).expect("read");
+        assert!(body.contains("/a"), "{body}");
+        assert!(body.contains("/b"), "{body}");
+    }
+
+    #[test]
+    fn nothing_is_written_when_there_is_nothing_to_write() {
+        let s = Scratch::new("none");
+        let sink = Sink::new(&s.0);
+        assert!(sink.apply(&[]).expect("apply").is_empty());
+        assert!(!s.0.join("run/credstore/tmpfiles.extra").exists());
     }
 
     #[test]

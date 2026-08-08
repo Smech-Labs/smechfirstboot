@@ -42,6 +42,9 @@ OPTIONS:
                       is testable unprivileged; M6 offline mode is the same
                       switch pointed at a staging tree.
     --no-network      Use local datasources only.
+    --run-commands    Run the commands a previous run derived from the seed.
+                      Invoked by instance-setup-commands.service; not useful
+                      by hand.
     --ordering-probe  Write one probe credential and exit, reading no seed.
                       Proves this unit is ordered early enough that a stock
                       systemd consumer still picks up what it writes. See
@@ -60,6 +63,9 @@ pub enum Mode {
     /// needing a seed device, which is the question that recurs every time the
     /// unit graph around it changes.
     OrderingProbe,
+    /// Run the commands a previous `Run` derived from the seed. Invoked by
+    /// `instance-setup-commands.service`, not by hand.
+    RunCommands,
     Help,
     Version,
 }
@@ -117,6 +123,7 @@ impl Args {
             match arg {
                 Long("dump") => mode = Mode::Dump,
                 Long("ordering-probe") => mode = Mode::OrderingProbe,
+                Long("run-commands") => mode = Mode::RunCommands,
                 Long("root") => root = Some(PathBuf::from(parser.value()?)),
                 Long("openstack-config-drive") => {
                     seed.config_drive = Some(parser.value()?.into());

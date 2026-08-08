@@ -363,7 +363,126 @@ positional argument and failed. Found by the integration tests, which is what
 they are for.
 
 
-## 8. Open
+## 8. The identity keywords (M3)
+
+`users`, `groups`, `ssh_authorized_keys`, `sudo`, `hostname`. The milestone
+PLAN.md says satisfies the original request.
+
+Verified by booting a VM with root locked, no baked account, and a real
+`config-2` ISO attached -- then logging in over ssh from the host as the seeded
+user:
+
+```
+whoami:        clouduser
+id:            uid=1001(clouduser) gid=1001(clouduser)
+               groups=1001(clouduser),10(wheel),1000(devs)
+hostname:      m3-provisioned          (and /etc/hostname matches)
+home:          drwx------ clouduser clouduser /home/clouduser
+sudoers:       -r--r----- root root 50-instance-setup-clouduser
+               "clouduser ALL=(ALL) NOPASSWD:ALL"
+root:          root:!  -- still locked
+```
+
+Four things the boot found that no amount of reading would have.
+
+### 8.1 `sshAuthorizedKeys` is a flat array
+
+The first attempt keyed it by user name, `{"clouduser": ["ssh-..."]}`, which is
+valid JSON and reads plausibly. `userdbctl` rejected it outright:
+
+```
+userdb.user.clouduser:10:26: JSON field 'sshAuthorizedKeys' is not an array.
+```
+
+Worth noting beyond the fix: **one bad record fails the whole load.** The unit
+exits non-zero and *no* user or group from that run is installed. So a
+mis-shaped field does not cost one account, it costs all of them -- which is
+why `userdb.rs` says to verify field names against a real
+`userdbctl user <name> --output=json` rather than from memory.
+
+### 8.2 uid and gid are required, and nothing allocates them
+
+```
+JSON user record missing uid field
+JSON group record missing gid field
+```
+
+systemd does not allocate for static records, and a transient record
+(`userdb.transient.user.*`) is rejected the same way -- tested. cloud-config
+has no required `uid`, so `ids.rs` allocates: an explicit `uid`/`gid` from the
+seed wins, otherwise upward from 1000 in seed order, skipping anything
+`/etc/passwd` or `/etc/group` already uses. That is what `useradd` does, and it
+makes the assignment a function of the seed plus the image, so the same seed
+produces the same uid on every boot -- which matters because `/home` outlives
+`/run` and ownership is by number.
+
+A user also needs the group its gid points at to exist, so a user with no
+`primary-group` gets a private group at the same number, as `useradd` does.
+
+Also learned: `userdbctl load-credentials` installs into `/etc/userdb/`, which
+is **persistent**, not `/run`. The credential store is volatile but its effects
+are not, which is worth remembering against PLAN.md 5.3's level-triggered
+model.
+
+### 8.3 A unit generated mid-boot never runs
+
+PLAN.md 3 maps `runcmd` to "a generated oneshot unit". Tried exactly that --
+unit written into `/run/systemd/system` plus the `multi-user.target.wants`
+symlink a generator would create. The result:
+
+```
+instance-setup-commands.service
+  Loaded: loaded (/run/systemd/system/...; enabled-runtime; preset: disabled)
+  Active: inactive (dead)
+```
+
+Loaded, enabled, and never started. `multi-user.target` resolved its
+dependencies when it was loaded at the start of the boot, long before the seed
+was read. A generator does not help either: generators run before local storage
+is up, so there is no seed to read yet.
+
+So the unit is **static and ships in the image**
+(`systemd/instance-setup-commands.service`), enabled at install time when
+enabling still means something, and the seed supplies only its argument list as
+JSON at `/run/instance-setup/commands.json`. `--run-commands` executes them as
+argv, never through a shell.
+
+### 8.4 sshd does not consult userdb by default
+
+With everything above fixed, `getent passwd` resolved the account, the home
+directory existed, and `userdbctl ssh-authorized-keys clouduser` printed the
+seeded key -- and ssh still refused the login. sshd reported:
+
+```
+authorizedkeyscommand none
+```
+
+By default sshd reads only `~/.ssh/authorized_keys`, and a freshly seeded
+account has none. So the `ssh_authorized_keys` mapping is inert without
+
+```
+AuthorizedKeysCommand /usr/bin/userdbctl ssh-authorized-keys %u
+AuthorizedKeysCommandUser root
+```
+
+That drop-in ships in `sshd/60-instance-setup-userdb.conf`. It is the one file
+this project installs that is neither its own unit nor its binary. It is
+configuration rather than a patch to a systemd unit, so PLAN.md 5.1's rule
+still holds -- but without it the whole locked-root posture silently does not
+work, which is too important to leave as a line in a README.
+
+With it, ssh login succeeded five seconds after boot.
+
+### 8.5 `sudo` is validated before it lands
+
+Per PLAN.md 12 decision 1, the rendered drop-in goes past `visudo -c` before it
+is written. A body visudo rejects is dropped with the reason logged and the
+*user record still written*: losing the escalation is bad, losing the account
+is worse. An image with no `visudo` warns and proceeds, since no visudo means
+no sudo and the drop-in is inert anyway.
+
+
+## 9. Open
 
 - **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
   kernel config. A missing driver is a silent no-seed boot, not a build

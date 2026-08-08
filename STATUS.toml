@@ -1,20 +1,22 @@
 phase = "implementing"
 api_stable = false
 spec = "PLAN.md"
-progress_pct = 30
+progress_pct = 50
 last_updated = "2026-08-08"
 notes = """
-M2 complete: datasource and mount. Both layouts (config-2, cidata) and
-both filesystems (iso9660, vfat) verified on a booting VM with a real
-seed attached -- label discovery, mount, parse, clean unmount. No
-libblkid: udev by-label plus ask-the-kernel for the type.
-M1: unit ordering proven by boot; Before=systemd-sysusers is impossible
-so sysusers.extra is not a mapping target; hostname needs a oneshot as
-well as tmpfiles.extra, decided.
-M0: scaffold, yaml-rust2, closure carries no proc-macro.
-Next: M3, the identity keywords -- users, groups, ssh_authorized_keys,
-sudo, hostname. This is the milestone that satisfies the original
-request.
+M3 complete, and it satisfies the original request: a VM boots with root
+locked and no baked account, and the operator logs in over ssh as the
+seeded user with wheel membership, a private group, a home directory, the
+seeded hostname and a visudo-checked sudoers drop-in. Verified end to end
+against a real config-2 ISO, not just in unit tests.
+Four findings from that boot are in docs/DESIGN.md section 8: sshAuthorizedKeys
+is a flat array; uid/gid are required and nothing allocates them; a unit
+generated mid-boot never runs, so the command unit is static; and sshd needs
+an AuthorizedKeysCommand drop-in or seeded keys are inert.
+M2: datasource and mount, both layouts and filesystems verified in a VM.
+M1: unit ordering proven by boot. M0: scaffold, yaml-rust2, no proc-macro.
+Next: M4, the second mapping tranche -- write_files, envar, service,
+wait-for-network.
 """
 
 [blockers]

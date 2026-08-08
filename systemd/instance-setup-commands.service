@@ -1,0 +1,34 @@
+[Unit]
+Description=Commands from the instance seed
+Documentation=man:instance-setup(8)
+
+# Static and shipped in the image rather than generated into
+# /run/systemd/system by instance-setup itself. Generating it was tried first,
+# with the multi-user.target.wants symlink a systemd generator would create,
+# and it does not work: the unit loads as "enabled-runtime" and then sits at
+# "inactive (dead)" forever, because multi-user.target resolved its
+# dependencies when it was loaded at the start of the boot -- long before the
+# seed had been read. A generator cannot help either, since generators run
+# before local storage is up. See docs/DESIGN.md section 8.3.
+#
+# So the unit is static and the seed supplies only its argument list.
+ConditionPathExists=/run/instance-setup/commands.json
+
+# After the pre-network unit, which is what writes that file, and after dbus:
+# hostnamectl talks to systemd-hostnamed over it.
+After=instance-setup-pre-network.service
+After=dbus.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/instance-setup --run-commands
+
+# A failing seed command is logged and the rest still run; the process exits 0
+# regardless. PLAN.md section 9: fail loud, boot anyway.
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=300s
+
+[Install]
+WantedBy=multi-user.target
