@@ -179,7 +179,122 @@ rather than an error -- which PLAN.md section 9 forbids outright.
 into the closure for a filename that does not need one.
 
 
-## 5. Open
+## 5. Unit ordering (M1), as verified
+
+Proven by booting a real VM, not by reading unit files: the Fedora qcow2 from
+`urlinux/test-vm-assets` with the binary and unit injected via `virt-customize`
+into a qcow2 overlay (the base image is never modified), booted under qemu/KVM
+with the serial console captured.
+
+The probe writes `tmpfiles.extra`, because `systemd-tmpfiles-setup.service`
+carries `ImportCredential=tmpfiles.*` in *stock* systemd. So a marker file
+existing after boot proves the entire chain -- ran early enough, credential
+landed, and an unmodified consumer picked it up -- which is the property
+PLAN.md 5.1 says must never require patching a unit to obtain.
+
+Observed, second boot (monotonic seconds, real root):
+
+```
+4.164  Starting instance-setup-pre-network.service
+4.170  instance-setup: wrote /run/credstore/tmpfiles.extra
+4.173  Finished instance-setup-pre-network.service
+4.178  Starting systemd-tmpfiles-setup.service
+4.181  Starting systemd-userdb-load-credentials.service
+4.193  Finished systemd-userdb-load-credentials.service
+4.282  Finished systemd-tmpfiles-setup.service
+       /run/instance-setup-ordering-probe exists, content "instance-setup 0.1.0"
+```
+
+Zero ordering cycles. The working ordering is `After=systemd-remount-fs.service
+local-fs.target`, `Before=` each of `systemd-userdb-load-credentials.service`,
+`systemd-tmpfiles-setup.service`, `systemd-firstboot.service`, `sysinit.target`,
+`WantedBy=sysinit.target`.
+
+It works as a normal unit. No systemd generator is needed, and PLAN.md M1's
+"stop and report" branch was not taken.
+
+Two things the boot taught that reading unit files had not:
+
+### 5.1 `Before=systemd-sysusers.service` is impossible, and fails silently
+
+The first attempt included it, copying PLAN.md 5.2's consumer list literally.
+It closes an ordering cycle:
+
+```
+systemd-sysusers -> systemd-tmpfiles-setup-dev -> local-fs-pre
+  -> local-fs -> instance-setup-pre-network -> systemd-sysusers
+```
+
+systemd broke the cycle by *deleting a job*, and the job it chose was
+`systemd-tmpfiles-setup-dev.service` -- "Create Static Device Nodes in /dev".
+The instance booted without them, and nothing failed. Exactly the class of
+silent damage that only a real boot finds:
+
+```
+local-fs-pre.target: Found ordering cycle: systemd-tmpfiles-setup-dev.service/start
+  after systemd-sysusers.service/start after instance-setup-pre-network.service/start
+  after local-fs.target/start after local-fs-pre.target/start
+Job systemd-tmpfiles-setup-dev.service/start deleted to break ordering cycle
+```
+
+Nothing can be both after the seed block device and before `sysusers`, because
+`sysusers` runs before local storage is even prepared. So **`sysusers.extra` is
+not a reachable mapping target**. Users and groups go through
+`userdb.user.<name>` and `userdb.group.<name>`, consumed by
+`systemd-userdb-load-credentials.service`, which is itself `After=local-fs.target`
+and therefore orderable after us. PLAN.md section 3's "or `sysusers.extra`"
+alternative for `groups` is struck.
+
+### 5.2 There is an initrd on the test VM, and the guard held
+
+urlinux images run `NoInitrd`, but the Fedora test VM does not, and its initrd
+runs `systemd-sysusers` and `systemd-tmpfiles-setup` too. The unit's
+`ConditionPathExists=!/etc/initrd-release` kept us out of that phase correctly.
+Keep the line: it costs nothing on an image with no initrd and it is load-bearing
+on one with.
+
+
+## 6. `hostname` does not map to a credential (M3 blocker)
+
+PLAN.md section 3 maps `hostname` to "`systemd-firstboot`, via the
+`system.hostname` credential". Both halves are wrong, established three ways:
+
+- `systemd-firstboot.service` imports `firstboot.*` and `passwd.*`. There is no
+  `firstboot.hostname`, and it does not read `system.hostname`.
+- `system.hostname` is documented as "Interpreted by the service manager
+  (PID 1)". PID 1 ingests credentials *at startup* -- kernel cmdline, SMBIOS
+  type 11, qemu fw_cfg, the ESP, `/usr/lib/credstore`. It does not re-read
+  `/run/credstore`, which does not exist yet when PID 1 starts. Grepping every
+  unit in a stock image finds no `ImportCredential` for `system.hostname` at
+  all: no unit consumes it, so writing it into the credential store reaches
+  nobody.
+- Tested anyway, twice: the credential was written correctly and the hostname
+  did not change, with and without `/etc/hostname` present.
+
+Separately, `systemd-firstboot.service` carries `ConditionFirstBoot=yes` and was
+skipped on every boot observed, so it is not a dependable executor for anything
+level-triggered (PLAN.md 5.3).
+
+This does not have an answer inside "no side effects beyond the credential
+store", which is why it is flagged rather than decided here. The options:
+
+1. **`/etc/hostname` via `tmpfiles.extra`.** Stays purely declarative and needs
+   no new machinery -- we are already ordered before
+   `systemd-tmpfiles-setup.service`. But PID 1 read the hostname long before,
+   so it only takes effect on the *next* boot. A cloud instance that reports
+   the wrong hostname for its first boot is a visible wart.
+2. **A generated oneshot running `hostnamectl`.** Correct immediately, and
+   reuses M5's machinery. It is a side effect beyond the credential store,
+   which the mission statement rules out -- but so is `runcmd`, which the plan
+   already accepts as a generated unit.
+3. **Both:** `tmpfiles.extra` for persistence plus a oneshot to apply it now.
+
+Recommendation is 3, since 1 alone is wrong on first boot and 2 alone does not
+survive a reboot. Needs the maintainer, because it is the first place the
+mission statement's "no side effects" line actually binds.
+
+
+## 7. Open
 
 - **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
   kernel config. A missing driver is a silent no-seed boot, not a build

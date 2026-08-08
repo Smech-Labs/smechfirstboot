@@ -1,16 +1,21 @@
-phase = "scaffolded"
+phase = "implementing"
 api_stable = false
 spec = "PLAN.md"
-progress_pct = 5
+progress_pct = 15
 last_updated = "2026-08-08"
 notes = """
-M0 complete: scaffold builds, args and atomic writes implemented and
-tested, clippy clean. YAML reader settled on yaml-rust2 with the measured
-comparison recorded in docs/DESIGN.md section 2; serde derive dropped so
-the dependency closure carries no proc-macro at all (DESIGN.md section 3).
-Next: M1, the unit-ordering spike.
+M1 complete: unit ordering proven by a real VM boot, not by inspection.
+instance-setup-pre-network.service writes a credential that stock,
+unmodified systemd-tmpfiles-setup and systemd-userdb-load-credentials
+then consume; no generator needed. Two findings: Before=systemd-sysusers
+is impossible (closes an ordering cycle systemd breaks by deleting the
+static-device-node job), so sysusers.extra is not a mapping target; and
+hostname has no credential path at all, which blocks that one M3 keyword
+pending a maintainer decision. See docs/DESIGN.md sections 5 and 6.
+M0: scaffold, yaml-rust2 chosen, closure carries no proc-macro.
+Next: M2, datasource and mount.
 """
 
 [blockers]
 internal = []
-external = []
+external = ["hostname mapping decision (DESIGN.md section 6), blocks the hostname keyword in M3"]

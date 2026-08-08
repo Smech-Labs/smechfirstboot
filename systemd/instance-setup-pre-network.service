@@ -1,0 +1,66 @@
+[Unit]
+Description=Read a cloud config-drive into systemd credentials
+Documentation=man:instance-setup(8)
+
+# ucd ran the equivalent job at multi-user.target, because it edited
+# /etc/passwd itself and nothing had to be ready first. That ordering does not
+# transfer. Everything that consumes what this writes --
+# systemd-sysusers.service, systemd-userdb-load-credentials.service,
+# systemd-tmpfiles-setup.service, systemd-firstboot.service -- is
+# DefaultDependencies=no and ordered before sysinit.target, so this has to run
+# in the sysinit phase, far earlier than ucd ever did.
+DefaultDependencies=no
+
+# The seed is a block device found by filesystem label, so udev must have had a
+# chance to create the by-label symlink; and /run must exist to write into.
+After=systemd-remount-fs.service
+After=local-fs.target
+
+# Every consumer, by name. Ordering only -- none of these are Requires, so if
+# this unit fails the consumers still run and the instance still boots.
+Before=systemd-userdb-load-credentials.service
+Before=systemd-tmpfiles-setup.service
+Before=systemd-firstboot.service
+Before=sysinit.target
+
+# NOT Before=systemd-sysusers.service, and this is the M1 spike's finding
+# rather than an oversight. sysusers is Before=systemd-tmpfiles-setup-dev.service,
+# which is Before=local-fs-pre.target, which is before local-fs.target -- which
+# this unit is After. Asking for both closes an ordering cycle, and systemd
+# breaks it by deleting a job: observed in a real boot, the job it chose to drop
+# was systemd-tmpfiles-setup-dev.service, so the instance came up with no static
+# device nodes in /dev. Silently.
+#
+# The consequence for the mapping table: `sysusers.extra` is not a usable
+# target, because nothing can be both after the seed device and before sysusers.
+# Users and groups go through userdb.user.<name> / userdb.group.<name>, which
+# systemd-userdb-load-credentials.service consumes and which is itself
+# After=local-fs.target. See docs/DESIGN.md section 6.
+
+Conflicts=shutdown.target
+Before=shutdown.target
+
+# There is no initrd in these images (boot-manager runs NoInitrd), so this
+# should only ever run in the real root. Assert it rather than assume it.
+ConditionPathExists=!/etc/initrd-release
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/instance-setup --no-network
+
+# ucd used TimeoutSec=0. Deliberately not copied: an unbounded timeout on a
+# unit ordered before sysinit.target means a wedged seed device hangs the boot
+# forever, and on a locked-root instance that is a brick. A bounded timeout
+# fails the unit instead, and a failed unit here is survivable by design --
+# sysinit.target only Wants this, so the boot continues without it. That is
+# PLAN.md section 9's "fail loud, boot anyway" expressed in the unit graph.
+TimeoutStartSec=90s
+
+# On a locked-root instance whose provisioning failed, the console is the only
+# window anyone has. Same reasoning ucd recorded, and it still holds.
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=sysinit.target

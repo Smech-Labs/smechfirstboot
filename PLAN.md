@@ -109,9 +109,9 @@ checked and every one of `ucd`'s modules now has a systemd executor.
 | ucd ccmodule | executed today by |
 |---|---|
 | `users` | `systemd-userdb-load-credentials.service`, via `userdb.user.<name>` |
-| `groups` | same, via `userdb.group.<name>`; or `sysusers.extra` |
+| `groups` | same, via `userdb.group.<name>`. NOT `sysusers.extra`, see 3.1 |
 | `ssh_authorized_keys` | the `sshAuthorizedKeys` field inside the userdb record |
-| `hostname` | `systemd-firstboot`, via the `system.hostname` credential |
+| `hostname` | **undecided, see 3.2** -- not `system.hostname`, which reaches nobody |
 | `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 | `runcmd` | a generated oneshot unit |
 | `fbootcmd` | a generated oneshot unit, guarded on instance-id |
@@ -142,6 +142,36 @@ Verified present in `Base/pkgs/systemd` at 261.2-6:
 There is no separate `systemd-import-credentials` binary in this version. PID 1
 ingests credentials itself from the kernel cmdline, SMBIOS type 11 OEM strings,
 qemu fw_cfg, the ESP `/loader/credentials/`, and `/usr/lib/credstore`.
+
+**That list is exhaustive, and it does not include `/run/credstore`.** Anything
+PID 1 interprets itself is therefore unreachable from this tool, which writes
+`/run/credstore` after PID 1 has started. See 3.2.
+
+### 3.1 `sysusers.extra` is not reachable -- M1 finding
+
+Established by a real boot, recorded in `docs/DESIGN.md` section 5.1.
+
+`systemd-sysusers.service` runs before local storage is prepared. Ordering
+`instance-setup` before it, while also ordering it after the seed block device,
+closes a cycle -- and systemd resolves a cycle by *deleting a job*. In the
+observed boot it deleted `systemd-tmpfiles-setup-dev.service`, so the instance
+came up with no static device nodes in `/dev` and nothing reported an error.
+
+Nothing can be both after the seed device and before `sysusers`. Users and
+groups go through `userdb.user.<name>` and `userdb.group.<name>` only.
+
+### 3.2 `hostname` has no credential path -- open, blocks M3
+
+Also `docs/DESIGN.md`, section 6. `system.hostname` is interpreted by PID 1,
+which never reads `/run/credstore`; no unit in a stock image imports it; and
+`systemd-firstboot` neither reads it nor runs at all after first boot
+(`ConditionFirstBoot=yes`). Tested: the credential lands correctly and the
+hostname does not change.
+
+This is the first place the mission statement's "no side effects beyond the
+credential store" actually binds, so it is a maintainer decision. The options
+and a recommendation are in DESIGN.md section 6. Decide before M3 renders
+`hostname`; the other three M3 keywords are unaffected.
 
 ---
 

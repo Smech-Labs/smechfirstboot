@@ -41,6 +41,11 @@ OPTIONS:
                       is testable unprivileged; M6 offline mode is the same
                       switch pointed at a staging tree.
     --no-network      Use local datasources only.
+    --ordering-probe  Write one probe credential and exit, reading no seed.
+                      Proves this unit is ordered early enough that a stock
+                      systemd consumer still picks up what it writes. See
+                      instance-setup(8); this is a diagnostic, not part of
+                      provisioning.
     -V, --version     Print version and exit.
     -h, --help        Show this help.
 ";
@@ -49,6 +54,11 @@ OPTIONS:
 pub enum Mode {
     Run,
     Dump,
+    /// Write one known credential and exit. The M1 ordering spike, kept as a
+    /// standing diagnostic: it answers "is this unit early enough" without
+    /// needing a seed device, which is the question that recurs every time the
+    /// unit graph around it changes.
+    OrderingProbe,
     Help,
     Version,
 }
@@ -99,6 +109,7 @@ impl Args {
         while let Some(arg) = parser.next()? {
             match arg {
                 Long("dump") => mode = Mode::Dump,
+                Long("ordering-probe") => mode = Mode::OrderingProbe,
                 Long("root") => root = Some(PathBuf::from(parser.value()?)),
                 Long("openstack-config-drive") => {
                     seed.config_drive = Some(parser.optional_value().map(PathBuf::from));
