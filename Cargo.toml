@@ -1,0 +1,47 @@
+[package]
+name = "instance-setup"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Reads instance configuration from a cloud config-drive and pours it into systemd credentials"
+license = "GPL-3.0-or-later"
+authors = ["Auke Kok <sofar@foo-projects.org>"]
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "instance-setup"
+path = "src/main.rs"
+
+[dependencies]
+# Tiny arg parser; the option set is ucd's and does not justify clap in a
+# binary that runs as root before sysusers. Same call ca-trust and flagger made.
+lexopt = "0.3"
+# YAML cloud-config, hand-mapped against the AST -- see docs/DESIGN.md section
+# 2. Chosen over saphyr and serde_yaml_ng on measured lock-closure cost: it
+# adds three crates urlinux does not already carry, brings no proc-macro into
+# the closure, and forces no version bump on a crate the tree already pins.
+yaml-rust2 = "0.11"
+# meta_data.json in, systemd userdb records out. Consumed from M3.
+#
+# serde_json only, and deliberately not `serde` with `derive`: serde_derive
+# 1.0.229 builds against syn 3, which would put a second major line of the
+# distro's heaviest proc-macro beside urlinux's syn 2.0.117 -- the same cost
+# saphyr was rejected for in docs/DESIGN.md section 2. Without it this crate's
+# entire dependency closure contains no proc-macro at all.
+#
+# The documents are hand-mapped from `serde_json::Value` instead. That is the
+# same call made for YAML, and it is the right one twice over here: the systemd
+# user record fails silently on a misspelled field, so those names are worth
+# writing out where a reader can check them against the spec.
+serde_json = "1"
+# mount(2), renameat, fsync. Siblings use rustix directly rather than
+# tempfile, whose `persist` does not fsync. `mount` is consumed from M2.
+rustix = { version = "1", features = ["fs", "mount"] }
+
+[profile.release]
+# Reproducibility and size: no debug paths baked in, one codegen unit.
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

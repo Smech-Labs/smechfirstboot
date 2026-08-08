@@ -1,0 +1,670 @@
+# instance-setup -- implementation plan
+
+Status: plan only. No code written yet. This document is the brief for the
+agent that builds it. Section 12's open questions were decided 2026-08-08 and
+that section now records the answers; nothing in it is still a question.
+
+```
+PROJECT = instance-setup
+BINARY  = instance-setup
+REPO    = ~/git/instance-setup
+```
+
+Successor in scope, not in name, to `micro-config-drive` (binary `ucd`), which
+Intel archived on 2025-08-07. Named for the job rather than the transport,
+because `ucd` was named `config-drive` and then grew `ucd-aws.c`. Smaller than
+its predecessor: systemd now performs every action `ucd` had to implement
+itself.
+
+---
+
+## 1. Mission, in one paragraph
+
+`instance-setup` reads instance configuration from a cloud config-drive and pours it into
+systemd credentials. It does not provision anything itself. Every action a
+cloud-init implementation performs -- creating users, writing files, setting
+the hostname, running first-boot commands -- is done by a systemd component
+that already ships in the image and already knows how to do it idempotently
+and in the right order. `instance-setup` is the translator between a format clouds emit
+and a format systemd consumes.
+
+The sentence to hold onto while building: **seed in, credentials out, no side
+effects beyond the credential store.**
+
+---
+
+## 2. Why this exists
+
+urlinux images are moving to a posture where root is locked and no local user
+can escalate privilege. That is only safe if an administrator can be injected
+at instance creation. cloud-init is the standard answer and is rejected here:
+it is Python, and a Python runtime is roughly 100MB of image for one boot-time
+task. This is the same call Clear Linux made in 2015, and the reasoning is
+preserved verbatim in `~/git/clr-cloud-init/README`.
+
+`micro-config-drive` was scoped deliberately and it worked. It stopped moving
+because its author was reassigned. Its scope is the scope to reuse.
+
+### 2.1 Read the prior art first
+
+A clone of the final state is at `~/git/clr-cloud-init`, archived at commit
+`537f727`, tag v48. Read these before writing code:
+
+- `src/ccmodules/` -- twelve implemented keywords, one file each
+- `src/datasources/openstack.c` -- the config-2 reader
+- `src/interpreters/` -- `cloud_config.c` (YAML), `shell_script.c` (`#!`)
+- `src/ucd-aws.c` -- AWS IMDS in a plain socket, no HTTP library. See 4.4.
+- `src/ucd-data-fetch.c` -- the generic fetch helper
+- `src/disk.c` -- what `--fix-disk` did
+- `src/default_user.h` -- see 2.2
+- `examples/*.yaml` -- one worked example per keyword; the closest thing to a
+  specification of the input format. These become test fixtures.
+- `docs/cloud-config.5.md`, `docs/network-config.md`, `docs/ucd.1.md`
+- `data/*.service*` -- the unit layout. See 5.2, it answers a real question.
+
+### 2.2 The posture is already written down
+
+`src/default_user.h` encodes exactly the target state:
+
+```c
+#define DEFAULT_USER_PASSWORD  "!"                              /* locked */
+#define DEFAULT_USER_GROUPS    "wheel"
+#define DEFAULT_USER_SUDO      DEFAULT_USER_USERNAME " ALL=(ALL) NOPASSWD:ALL"
+```
+
+A locked password, a wheel member, sudo without a password. `instance-setup` reproduces
+the first two as a systemd user record rather than as `/etc/shadow` edits.
+
+**The `DEFAULT_USER_SUDO` line does not carry over.** Decided 2026-08-08, see
+section 12 decision 1. The seeded user gets a locked password and `wheel` membership and
+nothing else; escalation exists only when the seed asks for it by name through
+the per-user `sudo:` key, which `ucd` already had
+(`src/ccmodules/users.c:75`, `docs/cloud-config.5.md:185`).
+
+### 2.3 The CLI precedent
+
+`ucd`'s options, from `src/main.c`. Do not invent a new vocabulary where this
+one fits:
+
+```
+-u, --user-data-file [file]        custom user data file
+    --openstack-metadata-file      an OpenStack metadata file
+    --openstack-config-drive [p]   a config drive to process (iso9660 or vfat)
+    --user-data                    get and process user data from data sources
+    --user-data-once               only on first boot
+    --metadata                     get and process metadata from data sources
+    --fix-disk                     fix disk and filesystem if needed
+    --first-boot-setup             set up the instance on its first boot
+    --no-network                   use local datasources only
+```
+
+---
+
+## 3. What changed since 2015, and why this is smaller
+
+`ucd` implemented the actions itself because nothing else would. That is no
+longer true. systemd 261.2 is in the Base repo today; its built artifacts were
+checked and every one of `ucd`'s modules now has a systemd executor.
+
+| ucd ccmodule | executed today by |
+|---|---|
+| `users` | `systemd-userdb-load-credentials.service`, via `userdb.user.<name>` |
+| `groups` | same, via `userdb.group.<name>`; or `sysusers.extra` |
+| `ssh_authorized_keys` | the `sshAuthorizedKeys` field inside the userdb record |
+| `hostname` | `systemd-firstboot`, via the `system.hostname` credential |
+| `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
+| `runcmd` | a generated oneshot unit |
+| `fbootcmd` | a generated oneshot unit, guarded on instance-id |
+| `envar` | an `/etc/environment.d/` drop-in, written via `tmpfiles.extra` |
+| `service` | enable/disable symlinks |
+| `wait-for-network` | `systemd-networkd-wait-online.target` ordering |
+| `packages` | a generated oneshot running `pkg install`, post-network. See 4.2 |
+| `package_upgrade` | a generated oneshot running `pkg upgrade`, post-network |
+| `sudo` (per-user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
+
+Plus `--fix-disk`, which `systemd-repart` and `systemd-growfs` now do
+declaratively and better.
+
+So `instance-setup` needs `ucd`'s front half -- find the volume, mount it, parse the seed
+-- and a mapping table. It needs none of the back half. Expect a materially
+smaller program doing the same job.
+
+Verified present in `Base/pkgs/systemd` at 261.2-6:
+
+```
+/usr/bin/systemd-creds              /usr/lib/systemd/systemd-growfs
+/usr/bin/systemd-firstboot          /usr/lib/systemd/systemd-network-generator
+/usr/bin/systemd-repart             /usr/lib/systemd/systemd-ssh-proxy
+/usr/bin/systemd-sysusers           .../system-generators/systemd-ssh-generator
+/usr/lib/credstore                  .../system/systemd-userdb-load-credentials.service
+```
+
+There is no separate `systemd-import-credentials` binary in this version. PID 1
+ingests credentials itself from the kernel cmdline, SMBIOS type 11 OEM strings,
+qemu fw_cfg, the ESP `/loader/credentials/`, and `/usr/lib/credstore`.
+
+---
+
+## 4. Scope
+
+### 4.1 In scope
+
+- Datasources by filesystem label:
+  - `config-2` -- OpenStack. `openstack/latest/meta_data.json` and
+    `openstack/latest/user_data`.
+  - `cidata` -- NoCloud. `meta-data`, `user-data`, optional `network-config`.
+- Filesystems: iso9660 and vfat, as `ucd` did.
+- Interpreters: cloud-config YAML, and `#!`-prefixed shell script user-data.
+- Every keyword in the table above.
+- Emitting credentials, and generating units for the command keywords.
+- An offline mode so the composition layer can bake a seed at image build time.
+
+### 4.2 `packages` and `package_upgrade` -- in scope, via `pkg`
+
+Decided 2026-08-08. An earlier draft called these meaningless on an immutable
+image; urlinux ships `pkg` as the package installer, so they are not. They map
+to a **generated oneshot unit** running `pkg install <names>` / `pkg upgrade`,
+which is the same machinery `runcmd` needs, built in M5.
+
+Three constraints fall out of that and are not optional:
+
+- The unit is ordered from the **post-network** `instance-setup.service`, not
+  the pre-network one. This is the reason section 5.2's two-unit split exists;
+  do not collapse it.
+- It is **instance-id guarded**, per 5.3. Not because `pkg install` is
+  unsafe to repeat, but because an unguarded version reaches the network on
+  every boot forever.
+- **A failed install must not fail the boot.** A package that does not resolve
+  logs its name and leaves the instance reachable, per section 9's fail-loud
+  rule. This is not `runcmd`, where the operator asked for a command to run;
+  it is a declarative wish that may not be satisfiable in this repo.
+
+Package names in a seed are attacker-supplied like everything else in it. Pass
+them to `pkg` as argv, never through a shell.
+
+### 4.3 Out of scope, and say so in the README
+
+- **`--fix-disk`.** `systemd-repart` and `x-systemd.growfs` are declared in the
+  image. Do not reimplement.
+- **The wider cloud-config surface.** No Ansible, Chef, Puppet, apt, snap, disk
+  partitioning, none of the ~90 modules cloud-init grew. Unknown keyword means
+  warn and skip.
+- **Network config beyond passthrough.** If `network-config` is present, hand
+  it to `systemd-network-generator` or write the credential and stop. Do not
+  grow a netplan translator. `~/git/clr-cloud-init/docs/network-config.md`
+  records how far `ucd` went; do not exceed it without a decision.
+
+### 4.4 IMDS -- deferred, but do not over-scope the deferral
+
+I previously called HTTP metadata a separate project. `src/ucd-aws.c` shows
+otherwise: two `GET` requests to 169.254.169.254 over a plain socket, no HTTP
+library, no TLS.
+
+```c
+#define AWS_IP "169.254.169.254"
+#define AWS_REQUEST_SSHKEY   "GET /latest/meta-data/public-keys/0/openssh-key HTTP/1.0\r\n..."
+#define AWS_REQUEST_USERDATA "GET /latest/user-data HTTP/1.0\r\n..."
+```
+
+That is a small, dependency-free amount of code. So IMDS is **deferred to M8,
+not rejected** -- and when it lands it must land the same way: `std::net::TcpStream`,
+two hardcoded requests, no `reqwest`, no async, no TLS. If an implementation
+needs an HTTP crate, it has drifted and should be rejected in review.
+
+The project name already accommodates this. `ucd` was named after one transport
+and then had to grow another; `instance-setup` names the job, so adding IMDS is
+a milestone rather than an argument about the name.
+
+### 4.5 The rule for future keywords
+
+The keyword-to-credential mapping is **data, not code**. A twelfth keyword
+should be a table entry plus a test, never a new module and a release. Design
+it that way from the first commit. This is the thing that keeps scope where the
+maintainer set it.
+
+---
+
+## 5. Architecture
+
+```
+  block device labelled config-2 / cidata
+              |
+              v
+      [ datasource ]  find by label, mount read-only, locate documents
+              |
+              v
+      [ interpreter ] YAML cloud-config, or #! shell script
+              |
+              v
+      [ mapping ]     keyword -> credential name + rendered value
+              |
+              v
+      [ sink ]        /run/credstore/*  +  /run/systemd/system/*
+              |
+              v
+  systemd-sysusers, systemd-userdb-load-credentials,
+  systemd-firstboot, systemd-tmpfiles, generated oneshots
+```
+
+Four stages, four modules, each independently testable. The sink is the only
+part that touches the system, and it takes its root as a parameter so tests and
+offline mode point it at a temp tree.
+
+### 5.1 The credential store is the interface
+
+`instance-setup` writes files into `/run/credstore/`. Stock systemd units already carry
+matching `ImportCredential=` lines, so no unit in the image needs modifying to
+consume what `instance-setup` produces. Protect that property: if a milestone requires
+patching a systemd unit, stop and reconsider the mapping.
+
+For secrets, `/run/credstore.encrypted/` and `systemd-creds`. systemd here is
+built `-Dtpm2=disabled`, so encryption is host-key only
+(`/var/lib/systemd/credential.secret`) -- adequate for config, not for secrets
+that must be sealed to the platform. State this in SECURITY.md.
+
+### 5.2 Ordering -- and how ucd already solved it
+
+`instance-setup` must run after the seed device exists and before every consumer:
+
+```
+systemd-sysusers.service
+systemd-userdb-load-credentials.service
+systemd-firstboot.service
+systemd-tmpfiles-setup.service
+```
+
+`ucd` shipped four unit files, and the split is the answer to the hard part:
+
+```
+data/cloud-init-pre-network.service    local datasources, early
+data/cloud-init.service                after network, for IMDS
+                                       (here: also `packages`, see 4.2)
+data/ucd.service.in
+data/ucd@.service.in                   templated, per-device
+```
+
+Local seed handling early, network-dependent work late. Adopt the same split
+rather than trying to make one unit satisfy both orderings. Read those four
+files before writing `systemd/instance-setup*.service`.
+
+`CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` must be in the kernel config. The
+config is curated in this project; a missing driver here is a silent no-seed
+boot. Verify before assuming.
+
+There is no initrd in these images (boot-manager runs `NoInitrd`), so `instance-setup`
+runs in the real root.
+
+### 5.3 Level-triggered, not stamped
+
+`/run/credstore` is volatile, so `instance-setup` runs every boot and re-derives
+everything. That is desired: consumers are idempotent and there is no
+stale-stamp failure mode.
+
+The exception is `runcmd`/`fbootcmd`, which are not idempotent -- `ucd` covered
+this with `--user-data-once` and `--first-boot-setup`. Guard on the instance-id
+from the seed, persisted under `/var/lib/instance-setup/`. Same instance-id as last boot
+means it already ran.
+
+`packages` and `package_upgrade` take the same guard for a different reason
+(4.2): repeating them is harmless but reaching the network on every boot
+forever is not.
+
+---
+
+## 6. Repository layout
+
+Match the siblings. `~/git/flagger` is the closest model -- single crate, flat
+`src/`, Makefile alongside cargo. `~/git/boot-manager` is the model for
+`docs/DESIGN.md` and trait seams. Copy conventions from those trees.
+
+```
+instance-setup/
+  Cargo.toml              package name instance-setup, [[bin]] name instance-setup
+  Cargo.lock
+  COPYING                 GPL-3.0-or-later, matching ucd and flagger
+  README.md               what it does, and the explicit "does not" list
+  SECURITY.md             trust model, section 9
+  Makefile                copy flagger's; adjust NAME/MANPAGES, rest verbatim
+  STATUS.toml             per docs/design/status.md
+  docs/DESIGN.md
+  man/instance-setup.8.md            + committed roff, per flagger's man convention
+  man/cloud-config.5.md   the input format. Start from ucd's cloud-config.5.md
+                          and delete what is out of scope.
+  systemd/instance-setup-pre-network.service
+  systemd/instance-setup.service
+  src/
+    main.rs               lexopt parsing, wiring only
+    args.rs
+    datasource.rs         label lookup, mount, document location
+    mount.rs              mount/umount, RAII guard
+    interpret/
+      cloud_config.rs     YAML -> internal document type
+      shell_script.rs     #! detection and passthrough
+    map.rs                THE TABLE. keyword -> credential.
+    sink.rs               credstore writes, unit generation, atomic rename
+    userdb.rs             JSON user record construction
+    atomic.rs             copy flagger's: renameat + fsync of file and parent
+  tests/
+    fixtures/             the twelve examples/*.yaml from clr-cloud-init
+    integration.rs
+    seed.rs               builds real iso9660/vfat seed images
+```
+
+---
+
+## 7. Dependencies
+
+Follow sibling precedent: few, pinned, each justified in a comment the way
+`flagger/Cargo.toml` does. Every crate here becomes a recipe in the urlinux
+tree and a member of a rust lock closure. The bar is high.
+
+Settled:
+
+- `lexopt` -- arg parsing. The call ca-trust and flagger both made.
+- `serde` + `serde_json` -- `meta_data.json` in, userdb records out. Both
+  already pinned in the urlinux tree, so neither adds a recipe.
+- `rustix` -- mount(2), renameat, fsync. Features `fs`, `mount`. Siblings use
+  rustix directly rather than `tempfile`, whose `persist` does not fsync.
+
+### 7.1 The YAML reader -- settled: `yaml-rust2`, hand-mapped
+
+Decided 2026-08-08. `serde_yaml` is archived upstream and was never a
+candidate. Four alternatives were resolved with cargo 1.95 and cross-referenced
+against urlinux's 525-entry `Cargo.lock` to count what each would actually add
+to the registry:
+
+| candidate | deps | new `rust-*` recipes | note |
+|---|---|---|---|
+| `yaml-rust2` 0.11 | 7 | **3** | all safe Rust, zero proc-macros |
+| `saphyr` 0.0.11 | 19 | 6 | drags a `syn` 3.x line; see below |
+| `serde_yaml_ng` 0.10 | 9 | 2 | drags `unsafe-libyaml` |
+| `serde-saphyr` 1.0.1 | 15 | 8 | parser is a rebranded third-party fork |
+
+**`yaml-rust2` wins.** Its three additions are `arraydeque`, `encoding_rs`, and
+a `hashlink` 0.11 line beside the tree's 0.12. It introduces no proc-macro into
+the closure at all, and forces no version bump on any crate urlinux already
+pins -- so it lands as three isolated new recipes and ripples nothing.
+
+`saphyr` is the nominal `yaml-rust2` successor and was the draft's first
+suggestion. It is rejected on packaging grounds, both verified in the tree:
+
+- Its `thiserror` 2.0.19 pulls `syn` 3.0.3, a second major line of the heaviest
+  proc-macro dependency in the distro, beside the `syn` 2.0.117 already there.
+  Pinning `thiserror` back to 2.0.18 avoids it, but that is a standing pin
+  someone has to keep remembering.
+- **Its `0.0.x` version scheme breaks the planner's naming.**
+  `designer/src/rust_lock.rs:223` gives `0.0.x` a compat key of `0.0.<patch>`,
+  so every patch release is a separate package line, while `line_suffix()` at
+  `:240` truncates to `<maj>_<min>`. saphyr 0.0.12 would mint
+  `rust-saphyr-0_0` and 0.0.13 would collide with it. A crate that mints a new
+  recipe on every patch bump, and then cannot name the third one, is not a
+  dependency to take on for a parser.
+
+`serde_yaml_ng` has the smallest closure and derive would write the mapping
+for us, but `unsafe-libyaml` is a transliteration of libyaml into raw-pointer
+Rust. It passes the letter of the "no C library" rule while putting several
+thousand lines of unsafe code on the path that parses attacker-controlled bytes
+as root -- against sections 9 and 10. Rejected.
+
+So `interpret/cloud_config.rs` hand-maps the keyword set against a
+`yaml-rust2` AST. That was the draft's recommendation and the measurements
+support it; the only change is *which* AST crate. Hand-mapping also keeps
+"warn on unknown key and continue" (4.5) precise rather than a serde attribute.
+
+Record this table in `docs/DESIGN.md` at M0. Re-run the measurement before
+adopting any future YAML crate; the numbers, not the reputation, are the
+argument.
+
+**One finding to hand back to urlinux, separately from this project:** the
+`0.0.x` line-suffix collision in `rust_lock.rs` is a real planner bug that any
+`0.0.x` crate triggers, not just saphyr. Report it through designer; do not fix
+it here.
+
+### 7.2 Feature sets are already handled
+
+Worth knowing before worrying about it: `rust_lock.rs:276-285` carries a
+published crate's `[rust] features` forward and unions rather than replaces, so
+`rustix` needing `mount` here widens the registry's `rust-rustix` instead of
+colliding with a consumer that only wanted `fs`. No action needed.
+
+Forbidden: no HTTP client crate (see 4.4), no async runtime, no clap, no YAML
+crate that pulls a C library.
+
+---
+
+## 8. Milestones
+
+Each ends in a commit and a demonstrable result. Do not start one before the
+previous is proven.
+
+### M0 -- scaffold
+
+Scaffold section 6. `git init`. Take `yaml-rust2` per 7.1 -- the decision is
+made, so this is `cargo add` plus transcribing 7.1's table and reasoning into
+`docs/DESIGN.md`, not a spike. Confirm the resolved lock matches the measured
+closure (7 deps, 3 crates absent from urlinux's lock) and report it if it does
+not. `cargo build` and `cargo test` green on an empty suite. `make help` works.
+
+Deliverable: buildable skeleton, dependency decision written down in DESIGN.md.
+
+### M1 -- the ordering spike
+
+The riskiest unknown, isolated. Read `~/git/clr-cloud-init/data/*.service*`
+first. Write `instance-setup-pre-network.service` and a stub binary that writes one known
+credential into `/run/credstore/` and logs. Order it after the seed device and
+before `systemd-sysusers.service`. Attach a config drive to the dogfood VM and
+prove a consumer unit sees the credential.
+
+Confirm first: `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` in the kernel config.
+
+Deliverable: a boot log showing the credential written before sysusers ran, and
+the working ordering recorded in DESIGN.md.
+
+**If this cannot work as a normal unit, stop and report before falling back to
+a systemd generator.**
+
+### M2 -- datasource and mount
+
+Find a device by label, mount read-only, locate documents for both `config-2`
+and `cidata`, unmount on all paths including error. RAII mount guard. Fixtures
+built by `tests/seed.rs` with `mkfs.vfat` and an iso9660 tool, skipping when
+the tool is absent -- copy the skip pattern from
+`~/git/boot-manager/boot-manager/tests/extract_mounter.rs`, which does exactly
+this for erofs.
+
+Deliverable: `instance-setup --dump` prints parsed documents from a real seed image; tests
+cover both layouts and both filesystems.
+
+### M3 -- mapping table, tranche one
+
+The identity keywords, which are what unlocks the locked-root posture:
+`users`, `groups`, `ssh_authorized_keys`, `hostname`, and the per-user `sudo`.
+
+`users` renders a JSON user record to `/run/credstore/userdb.user.<name>` with
+`sshAuthorizedKeys` inside it. Read the systemd user record format carefully;
+wrong field names fail silently. Mirror `default_user.h` semantics from 2.2 --
+locked password and `wheel`, and **no sudoers drop-in unless the seed asks**.
+
+`sudo` is in this tranche and not M4, which is a consequence of section 12
+decision 1: with the NOPASSWD default gone, a seed that does not use `sudo:`
+produces a user who cannot administer the instance, and section 2's promise is
+that provisioning injects an *administrator*. So M3 is not done without it.
+
+That pulls the `tmpfiles.extra` sink forward from M4, since a sudoers drop-in
+is a file and there is no credential for `/etc/sudoers.d/`. Build the sink here
+and let M4 reuse it rather than duplicating it.
+
+Rendered drop-ins are checked with `visudo -c` before they land (section 12
+decision 1). A
+drop-in that fails the check is dropped with its filename and the failing line
+number logged, never its content, and the boot continues -- a malformed sudoers
+file that does land breaks `sudo` for every account on the system, which is a
+worse outcome than the escalation not appearing.
+
+Deliverable: a VM boots from a config drive with root locked and no baked user;
+the operator logs in over ssh as the seeded user and, when the seed asked for
+it, escalates. **This milestone satisfies the original request.** Everything
+after is completeness.
+
+### M4 -- mapping table, tranche two
+
+`write_files` -> `tmpfiles.extra`. `envar` -> environment.d drop-in. `service`
+-> enable/disable. `wait-for-network` -> ordering.
+
+### M5 -- commands, packages, and instance-id
+
+`runcmd`, `fbootcmd`, `#!` script user-data. Generated oneshot units in
+`/run/systemd/system/`. Instance-id persistence in `/var/lib/instance-setup/` and the
+same-instance-id skip, both branches tested. This is `ucd`'s `--user-data-once`
+and `--first-boot-setup`.
+
+`packages` and `package_upgrade` land here too, per 4.2 -- they are the same
+generated-oneshot-plus-instance-id-guard machinery pointed at `pkg`, and
+splitting them into their own milestone would only duplicate it. They are the
+first thing that must run from the **post-network** unit, so this is where the
+5.2 split stops being theoretical; if M1 left the post-network unit as a stub,
+finish it here.
+
+Tests: argv construction never goes through a shell; a package that does not
+resolve logs its name and leaves the unit non-fatal to the boot; the
+instance-id guard suppresses the second boot's install.
+
+### M6 -- offline mode
+
+`--offline` / `--root <dir>`: read a seed, write the credential tree into a
+directory instead of the live `/run`, so `compose-disk` can bake a seed at
+image build time. `boot-manager`'s `--offline`/`--usr` are the model, including
+the discipline that offline mode refuses to fall back to host state.
+
+Deliverable: a composed image booting provisioned with no seed device attached.
+
+### M7 -- docs, man pages, packaging
+
+README with the 4.3 list. SECURITY.md per section 9. `man/instance-setup.8` authored in
+markdown with roff committed, `make man-check` green. `man/cloud-config.5`
+derived from `ucd`'s. STATUS.toml. `make distcheck` green.
+
+Only then propose the recipe into urlinux, through designer, per `recipe-work`.
+Not before.
+
+### M8 -- IMDS, only if a public cloud becomes real
+
+Per 4.4: raw `TcpStream`, the two AWS endpoints, no HTTP crate. Runs from the
+post-network unit. Do not start this without the maintainer saying a cloud
+target is real.
+
+---
+
+## 9. Security posture -- write it down in SECURITY.md
+
+- **A config drive is unauthenticated.** Anything that can attach a block
+  device controls the instance. Same trust level as SMBIOS credentials and the
+  hypervisor generally, so it is acceptable -- but state it. Consequence: never
+  mount a seed found by label after boot completes. `instance-setup` runs early, once, and
+  does not watch for new devices.
+- **Mount hostile input defensively:** `nodev,nosuid,noexec,ro`. In a
+  multi-tenant cloud the seed is attacker-supplied by definition.
+- **Locked root is a brick risk, and `instance-setup` does not solve it.**
+  Decided 2026-08-08: no break-glass mechanism is built here -- no cmdline-gated
+  debug shell, no fallback account, no emergency credential. Recovery is
+  systemd's existing `rescue.target` / `emergency.target` plus the hypervisor
+  console, all reached from the kernel cmdline, which already implies
+  hypervisor access. SECURITY.md states that path explicitly so the absence is
+  a documented decision rather than an oversight. A milestone that proposes
+  adding a recovery path to `instance-setup` is reopening this, not
+  implementing it.
+- **Fail loud, boot anyway.** A malformed seed logs clearly and leaves the
+  system reachable by whatever other means exist. A parse error must never
+  leave a half-applied user record.
+- **No secrets in the journal.** Hashed passwords and keys pass through here.
+  Log key names, never values.
+- **IMDS is plaintext HTTP to a link-local address.** When M8 lands, say so
+  explicitly. It is the accepted industry posture, not a secure channel.
+
+---
+
+## 10. Testing
+
+Discipline is in `~/git/urlinux/docs/design/testing.md`: effective full
+coverage, measured, `>=90%`. This is boot-critical root-privileged code, so
+treat that as a floor.
+
+- The twelve `~/git/clr-cloud-init/examples/*.yaml` become fixtures. Anything
+  `ucd` accepted, `instance-setup` accepts or explicitly and testably rejects.
+- Real seed images built with real tools, skipped when absent. No hand-rolled
+  fake filesystem: the point of the datasource layer is that it works against a
+  real iso9660, and a mock proves nothing about that.
+- The sink takes its root as a parameter, so the whole mapping layer is
+  testable unprivileged against a temp tree. Only `mount.rs` needs privilege --
+  keep it thin for exactly that reason.
+- Property-test the parser against malformed input. It consumes
+  attacker-controlled bytes as root.
+- `cargo clippy --all-targets -- -D warnings` clean, per the sibling Makefiles.
+
+---
+
+## 11. Conventions the agent must follow
+
+- **ASCII only.** `--`, `->`, `>=`, straight quotes. Code, comments, docs,
+  commit messages, log output.
+- **No `Co-Authored-By:` trailer.**
+- **Never `git push`.** Stop after `git commit`. The maintainer pushes.
+- **Never `git add -A` / `.` / `--all`.** Stage explicit paths.
+- Author identity: `Auke Kok <sofar@foo-projects.org>`.
+- **Default to no comments.** Non-obvious WHY only. The dependency comments in
+  `flagger/Cargo.toml` are the house style for justifying a choice.
+- `STATUS.toml` writes are atomic-rename only: write `STATUS.toml.tmp`, `mv`.
+- Standalone repo, not a urlinux workspace member. Do not edit anything under
+  `~/git/urlinux` or `/data` while building it. The M7 recipe proposal is the
+  only point of contact, and it goes through designer.
+- `ucd` is GPLv3-or-later with an OpenSSL linking exception. `instance-setup` links no
+  OpenSSL, so the exception does not carry over. Plain GPL-3.0-or-later.
+
+---
+
+## 12. Decisions
+
+All settled 2026-08-08. These are maintainer decisions, not defaults an agent
+may revisit; reopening one is a conversation, not a commit.
+
+1. **The default user gets no sudo privileges.** `ucd`'s `DEFAULT_USER_SUDO`
+   does not carry over. A seeded user is a locked password plus `wheel`
+   membership. Escalation exists only where the seed asks for it through the
+   per-user `sudo:` key, which takes `NOPASSWD:ALL` or `PASSWD:ALL`.
+
+   `sudo:` keeps `ucd`'s input surface -- raw sudoers lines, per
+   `docs/cloud-config.5.md:185` -- but the rendered drop-in is validated with
+   `visudo -c` before it lands, and a failing check drops the file loudly
+   rather than shipping it. See M3.
+
+2. **No break-glass in `instance-setup`.** Recovery is systemd's existing
+   rescue and emergency targets plus the hypervisor console. Documented in
+   SECURITY.md, section 9.
+
+3. **Both datasources from M2.** `config-2` and `cidata` together. `ucd` did
+   config-2 only; `cidata` is what local libvirt tooling emits, and it is cheap
+   now and awkward to retrofit.
+
+4. **Milestone order stands.** The dogfood VM does get a seed device: prove the
+   unit ordering (M1) and the real iso9660/vfat datasource (M2) against an
+   attached config drive before offline mode. SMBIOS and fw_cfg credentials
+   would make the local case work sooner, but they would not exercise the path
+   a real cloud uses, which is the path most likely to be wrong.
+
+5. **`packages` and `package_upgrade` are in scope**, via `pkg`, as generated
+   post-network oneshots. Section 4.2. This reverses the draft's out-of-scope
+   call, which assumed an image with no package installer.
+
+6. **YAML reader is `yaml-rust2`, hand-mapped.** Section 7.1 has the measured
+   comparison and the reasons `saphyr` and `serde_yaml_ng` were rejected.
+
+### Still open
+
+Nothing blocking M0. Two things to settle before the milestone that needs them:
+
+- **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
+  kernel config. Already flagged in M1; restated here because a missing driver
+  is a silent no-seed boot, not a build failure.
+- **M5:** the exact `pkg` invocation and its exit-code contract -- what `pkg`
+  returns for "package does not exist" versus "repo unreachable", since 4.2
+  requires both to be non-fatal but they deserve different log lines.

@@ -1,0 +1,189 @@
+# instance-setup -- design
+
+Successor in scope, not in name, to `micro-config-drive` (binary `ucd`), which
+Intel archived on 2025-08-07 at commit `537f727`, tag v48. A clone of that final
+state is at `~/git/clr-cloud-init` and is the reference for input format and
+prior art throughout.
+
+Author: Auke Kok <sofar@foo-projects.org>. GPL-3.0-or-later.
+
+`ucd` carried an OpenSSL linking exception. `instance-setup` links no OpenSSL,
+so the exception does not carry over.
+
+PLAN.md is the brief and holds the milestones, the scope boundary and the
+maintainer decisions. This document records the decisions taken while building,
+with the measurements behind them.
+
+
+## 1. Shape
+
+Four stages, four modules, each independently testable:
+
+```
+  block device labelled config-2 / cidata
+              |
+      [ datasource ]  find by label, mount read-only, locate documents
+              |
+      [ interpreter ] YAML cloud-config, or #! shell script
+              |
+      [ mapping ]     keyword -> credential name + rendered value
+              |
+      [ sink ]        /run/credstore/*  +  /run/systemd/system/*
+              |
+  systemd-sysusers, systemd-userdb-load-credentials,
+  systemd-firstboot, systemd-tmpfiles, generated oneshots
+```
+
+The sink is the only stage that touches the system, and it takes its root as a
+parameter (`--root`). So the mapping layer is testable unprivileged against a
+temp tree, and M6 offline mode is the same switch pointed at a staging
+directory rather than a separate code path. Only `mount.rs` needs privilege,
+which is why it stays thin.
+
+The keyword-to-credential mapping is data, not code (PLAN.md 4.5). A new
+keyword should be a table entry plus a test.
+
+### 1.1 What exists so far
+
+M0 is scaffold. `args.rs` and `atomic.rs` are real; the four stages are not
+written yet. `main.rs` refuses `--run`/`--dump` with a message naming the
+milestone rather than exiting 0 having provisioned nothing -- from the outside,
+a silent success is indistinguishable from a seed that was read and found
+empty.
+
+Options are added when the milestone that gives them meaning lands. A flag that
+parses and then does nothing is worse than one that is missing. The vocabulary
+they are drawn from is `ucd`'s (PLAN.md 2.3); `--fix-disk` is not reserved,
+since it is out of scope rather than pending, and `args.rs` has a test pinning
+its rejection.
+
+
+## 2. The YAML reader: `yaml-rust2`, hand-mapped
+
+`serde_yaml` is archived upstream and was never a candidate. Four alternatives
+were resolved with cargo 1.95 and cross-referenced against urlinux's 525-entry
+`Cargo.lock`, counting what each would actually add to the registry:
+
+| candidate | deps | new `rust-*` recipes | note |
+|---|---|---|---|
+| `yaml-rust2` 0.11 | 7 | **3** | all safe Rust, no proc-macro |
+| `saphyr` 0.0.11 | 19 | 6 | pulls a `syn` 3.x line; `0.0.x` breaks the planner, see below |
+| `serde_yaml_ng` 0.10 | 9 | 2 | pulls `unsafe-libyaml` |
+| `serde-saphyr` 1.0.1 | 15 | 8 | parser is a rebranded third-party fork |
+
+`yaml-rust2` wins. Its three additions are `arraydeque`, `encoding_rs`, and a
+`hashlink` 0.11 line beside the tree's 0.12. It brings no proc-macro into the
+closure and forces no version bump on any crate urlinux already pins.
+
+`saphyr` is the nominal `yaml-rust2` successor and was PLAN.md's first
+suggestion. It is rejected on two packaging grounds, both verified in the
+urlinux tree:
+
+- Its `thiserror` 2.0.19 pulls `syn` 3.0.3, a second major line of the heaviest
+  proc-macro dependency in the distro, beside the `syn` 2.0.117 already there.
+  Pinning `thiserror` back to 2.0.18 avoids it, but that is a standing pin
+  someone has to keep remembering.
+- Its `0.0.x` version scheme breaks the planner's naming.
+  `designer/src/rust_lock.rs:223` gives `0.0.x` a compat key of `0.0.<patch>`,
+  so every patch release is a separate package line, while `line_suffix()` at
+  `:240` truncates to `<maj>_<min>`. saphyr 0.0.12 would mint `rust-saphyr-0_0`
+  and 0.0.13 would collide with it. A crate that mints a new recipe on every
+  patch release, and then cannot name the third one, is not a dependency to
+  take on for a parser.
+
+`serde_yaml_ng` has the smallest closure and derive would write the mapping for
+us, but `unsafe-libyaml` is a transliteration of libyaml into raw-pointer Rust.
+It passes the letter of the "no C library" rule while putting several thousand
+lines of unsafe code on the path that parses attacker-controlled bytes as root,
+against PLAN.md sections 9 and 10.
+
+So `interpret/cloud_config.rs` hand-maps the keyword set against a `yaml-rust2`
+AST. Hand-mapping also keeps "warn on unknown key and continue" precise rather
+than a serde attribute.
+
+Re-run the measurement before adopting any future YAML crate. The numbers, not
+the reputation, are the argument.
+
+### 2.1 Report to urlinux, separately
+
+The `0_0` line-suffix collision in `rust_lock.rs` is a real planner bug that any
+`0.0.x` crate triggers, not just saphyr: `compat_key` distinguishes `0.0.11`
+from `0.0.12` but `line_suffix` renders both as `0_0`. Report it through
+designer. Do not fix it in this repo.
+
+
+## 3. No proc-macro in the closure, and no `serde` derive
+
+PLAN.md section 7 assumed `serde` with `derive` was free because urlinux
+already pins it. It is not, at current versions: `serde_derive` 1.0.229 builds
+against `syn` 3.0.3, which lands exactly the second `syn` major line that
+`saphyr` was rejected for. Verified with `cargo tree -i syn`.
+
+So the dependency is `serde_json` alone, and the documents are hand-mapped from
+`serde_json::Value`. This is the same call made for YAML, and it is the right
+one twice over here: the systemd user record fails *silently* on a misspelled
+field, so those names are worth writing out somewhere a reader can check them
+against the spec.
+
+The result is a dependency closure containing **no proc-macro at all**, which
+also means no `build.rs` execution and no host-dylib compilation anywhere in
+the crate build graph.
+
+### 3.1 The measured closure
+
+`cargo metadata --filter-platform x86_64-unknown-linux-gnu` is what
+`designer`'s planner resolves with (`rust_lock.rs:5`), so it -- not
+`Cargo.lock` -- is the authoritative closure. The lock retains `serde`,
+`serde_derive` and `syn` entries as unenabled optional deps; they are not
+reachable and are not planned. Confirmed by walking `resolve.nodes` from the
+root: 18 crates, no `syn`.
+
+Against urlinux's tree, those 18 classify as:
+
+| class | count | crates |
+|---|---|---|
+| new recipe | 4 | `arraydeque`, `encoding_rs`, `lexopt`, `yaml-rust2` |
+| new semver line | 1 | `hashlink` 0.11 (tree has 0.12) |
+| version-up | 6 | `bitflags`, `libc`, `memchr`, `serde_core`, `serde_json`, `zmij` |
+| identical | 7 | `cfg-if`, `errno`, `foldhash`, `hashbrown`, `itoa`, `linux-raw-sys`, `rustix` |
+
+`lexopt` is a new recipe here, not shared: PLAN.md 7 says ca-trust and flagger
+both took it, but neither is in the urlinux workspace lock, so it lands as a
+new package. Not a problem -- it is one file with no dependencies -- but the
+plan's "adds no recipe" claim covers `serde_json` and `rustix`, not `lexopt`.
+
+The six version-ups are ordinary drift, and each ripples a rebuild of every
+urlinux crate linking it. If that is unwelcome at M7 propose time, pin them
+down to the tree's versions in `Cargo.lock`; nothing here needs the newer ones.
+Do not pin preemptively -- a pin nobody needs is a pin nobody maintains.
+
+Feature collisions need no handling: `rust_lock.rs:276-285` carries a published
+crate's features forward and unions rather than replaces, so `rustix` needing
+`mount` here widens the registry's `rust-rustix` instead of colliding with a
+consumer that only wanted `fs`.
+
+
+## 4. Atomic writes are load-bearing, not tidy
+
+`atomic.rs` is taken from flagger's, which took it from boot-manager's. Keep
+the three in sync by hand.
+
+The reason it matters more here than in either of those is that the reader is a
+*different process*. `instance-setup` writes into `/run/credstore/` while
+`systemd-userdb-load-credentials`, `systemd-firstboot` and `systemd-tmpfiles`
+are ordered to run immediately after. A plain write lets one of them observe a
+half-written user record, and the failure mode is a silently partial identity
+rather than an error -- which PLAN.md section 9 forbids outright.
+
+`tempfile` is not used: its `persist` does not fsync, and it would pull an RNG
+into the closure for a filename that does not need one.
+
+
+## 5. Open
+
+- **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
+  kernel config. A missing driver is a silent no-seed boot, not a build
+  failure.
+- **M5:** `pkg`'s exit-code contract -- what it returns for "package does not
+  exist" versus "repo unreachable". PLAN.md 4.2 requires both to be non-fatal
+  to the boot, but they deserve different log lines.

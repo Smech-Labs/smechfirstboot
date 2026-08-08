@@ -1,0 +1,16 @@
+phase = "scaffolded"
+api_stable = false
+spec = "PLAN.md"
+progress_pct = 5
+last_updated = "2026-08-08"
+notes = """
+M0 complete: scaffold builds, args and atomic writes implemented and
+tested, clippy clean. YAML reader settled on yaml-rust2 with the measured
+comparison recorded in docs/DESIGN.md section 2; serde derive dropped so
+the dependency closure carries no proc-macro at all (DESIGN.md section 3).
+Next: M1, the unit-ordering spike.
+"""
+
+[blockers]
+internal = []
+external = []
