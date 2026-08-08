@@ -1,21 +1,22 @@
 phase = "implementing"
 api_stable = false
 spec = "PLAN.md"
-progress_pct = 15
+progress_pct = 30
 last_updated = "2026-08-08"
 notes = """
-M1 complete: unit ordering proven by a real VM boot, not by inspection.
-instance-setup-pre-network.service writes a credential that stock,
-unmodified systemd-tmpfiles-setup and systemd-userdb-load-credentials
-then consume; no generator needed. Two findings: Before=systemd-sysusers
-is impossible (closes an ordering cycle systemd breaks by deleting the
-static-device-node job), so sysusers.extra is not a mapping target; and
-hostname has no credential path at all, which blocks that one M3 keyword
-pending a maintainer decision. See docs/DESIGN.md sections 5 and 6.
-M0: scaffold, yaml-rust2 chosen, closure carries no proc-macro.
-Next: M2, datasource and mount.
+M2 complete: datasource and mount. Both layouts (config-2, cidata) and
+both filesystems (iso9660, vfat) verified on a booting VM with a real
+seed attached -- label discovery, mount, parse, clean unmount. No
+libblkid: udev by-label plus ask-the-kernel for the type.
+M1: unit ordering proven by boot; Before=systemd-sysusers is impossible
+so sysusers.extra is not a mapping target; hostname needs a oneshot as
+well as tmpfiles.extra, decided.
+M0: scaffold, yaml-rust2, closure carries no proc-macro.
+Next: M3, the identity keywords -- users, groups, ssh_authorized_keys,
+sudo, hostname. This is the milestone that satisfies the original
+request.
 """
 
 [blockers]
 internal = []
-external = ["hostname mapping decision (DESIGN.md section 6), blocks the hostname keyword in M3"]
+external = []

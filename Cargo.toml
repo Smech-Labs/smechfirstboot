@@ -37,7 +37,7 @@ yaml-rust2 = "0.11"
 serde_json = "1"
 # mount(2), renameat, fsync. Siblings use rustix directly rather than
 # tempfile, whose `persist` does not fsync. `mount` is consumed from M2.
-rustix = { version = "1", features = ["fs", "mount"] }
+rustix = { version = "1", features = ["fs", "mount", "process"] }
 
 [profile.release]
 # Reproducibility and size: no debug paths baked in, one codegen unit.

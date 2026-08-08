@@ -13,11 +13,24 @@
 
 mod args;
 mod atomic;
+mod datasource;
+mod mount;
 mod sink;
 
+use std::io;
+use std::path::Path;
 use std::process::ExitCode;
 
 use args::{Args, Mode};
+use datasource::{Layout, Seed};
+
+/// Where a seed gets mounted, relative to the sink root. Under `run/` because
+/// it is transient by definition and must not survive into the booted system.
+///
+/// Relative to `--root` rather than absolute, for the same reason the sink is:
+/// one code path, pointed at `/` in production and at a staging tree under
+/// test and in offline mode.
+const MOUNTPOINT: &str = "run/instance-setup/seed";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -57,14 +70,80 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Mode::OrderingProbe => ordering_probe(&args),
 
-        // The datasource layer is M2 and the mapping table is M3. Until then
-        // the binary refuses rather than exiting 0 having provisioned nothing:
-        // a silent success here is indistinguishable, from the outside, from a
-        // seed that was read and found empty.
-        Mode::Dump | Mode::Run => {
-            Err("no datasource support yet; the seed reader lands with M2".into())
-        }
+        Mode::Dump => match acquire_seed(&args)? {
+            Some((seed, held)) => {
+                print!("{}", seed.summary());
+                // Unmount explicitly rather than letting Drop do it silently:
+                // a seed left mounted is what PLAN.md 9 says must not outlive
+                // the run, so a failure to release it is worth an exit code.
+                if let Some(held) = held {
+                    held.unmount()?;
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            None => {
+                eprintln!("<5>instance-setup: no seed found");
+                Ok(ExitCode::FAILURE)
+            }
+        },
+
+        // The mapping table is M3. Until then the binary refuses rather than
+        // exiting 0 having provisioned nothing: a silent success here is
+        // indistinguishable, from the outside, from a seed that was read and
+        // found empty.
+        Mode::Run => Err("no mapping table yet; keywords land with M3".into()),
     }
+}
+
+/// Locate a seed and read its documents.
+///
+/// Returns the mount guard alongside the seed so the caller controls when the
+/// seed is unmounted. The documents are already read into memory by then, so
+/// dropping it immediately would be correct too -- but returning it keeps the
+/// lifetime explicit rather than relying on that staying true.
+fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)>> {
+    // An explicitly named tree or device wins over searching, as it did in ucd:
+    // it is the image-build and debugging path, not a datasource.
+    if let Some(explicit) = args.seed.config_drive.as_ref() {
+        return acquire_from(explicit, &args.root).map(Some);
+    }
+
+    for layout in Layout::ALL {
+        let Some(device) = datasource::device_for_label(layout.label()) else {
+            continue;
+        };
+        eprintln!(
+            "<6>instance-setup: {} seed on {}",
+            layout.label(),
+            device.display()
+        );
+        let (seed, held) = acquire_from(&device, &args.root)?;
+        return Ok(Some((seed, held)));
+    }
+    Ok(None)
+}
+
+/// Read a seed from `path`, which may be an already-unpacked directory or a
+/// block device / image file to mount.
+fn acquire_from(path: &Path, root: &Path) -> io::Result<(Seed, Option<mount::Mounted>)> {
+    if path.is_dir() {
+        let seed = Seed::detect(path)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: no seed documents found", path.display()),
+            )
+        })?;
+        return Ok((seed, None));
+    }
+
+    let held = mount::Mounted::new(path, &root.join(MOUNTPOINT))?;
+    let seed = Seed::detect(held.path())?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: mounted, but carries no seed documents", path.display()),
+        )
+    })?;
+    Ok((seed, Some(held)))
 }
 
 /// Write the probe credential and report where it went.

@@ -27,9 +27,10 @@ MODES:
                 nothing. Needs no privileges beyond reading the seed.
 
 SEED SOURCE:
-    --openstack-config-drive [PATH]
+    --openstack-config-drive PATH
                 Process this config drive rather than searching by filesystem
-                label. With no PATH, search as usual.
+                label. PATH may be a block device, an image file, or an
+                already-unpacked directory.
     -u, --user-data-file FILE
                 Read user-data from FILE instead of from a seed device.
     --openstack-metadata-file FILE
@@ -69,9 +70,15 @@ pub enum Mode {
 /// than a datasource.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SeedSource {
-    /// `--openstack-config-drive`. `Some(None)` means the flag was given with
-    /// no path, which asks for the normal label search explicitly.
-    pub config_drive: Option<Option<PathBuf>>,
+    /// `--openstack-config-drive`. A block device, an image file, or an
+    /// unpacked directory.
+    ///
+    /// `ucd` made the path optional (`--openstack-config-drive [p]`). Not
+    /// carried over: the bare form meant "search by label as usual", which is
+    /// what omitting the flag already does, and an optional value cannot be
+    /// written `--flag value` -- only `--flag=value` -- so the form everyone
+    /// reaches for first would silently parse as a stray positional argument.
+    pub config_drive: Option<PathBuf>,
     pub user_data_file: Option<PathBuf>,
     pub metadata_file: Option<PathBuf>,
 }
@@ -112,7 +119,7 @@ impl Args {
                 Long("ordering-probe") => mode = Mode::OrderingProbe,
                 Long("root") => root = Some(PathBuf::from(parser.value()?)),
                 Long("openstack-config-drive") => {
-                    seed.config_drive = Some(parser.optional_value().map(PathBuf::from));
+                    seed.config_drive = Some(parser.value()?.into());
                 }
                 Short('u') | Long("user-data-file") => {
                     seed.user_data_file = Some(parser.value()?.into());
@@ -168,17 +175,26 @@ mod tests {
         assert!(a.root_explicit);
     }
 
-    /// `--openstack-config-drive` took an optional path in ucd. Both spellings
-    /// have to survive, and the bare form must not swallow the next flag.
+    /// Both spellings must work. The separate-value form is the one an
+    /// operator reaches for first, and it is the one an optional value would
+    /// have silently mis-parsed as a stray positional argument.
     #[test]
-    fn config_drive_path_is_optional() {
+    fn config_drive_accepts_both_spellings() {
         assert_eq!(
             parse(&["--openstack-config-drive=/dev/sr0"]).seed.config_drive,
-            Some(Some(PathBuf::from("/dev/sr0")))
+            Some(PathBuf::from("/dev/sr0"))
         );
-        let bare = parse(&["--openstack-config-drive", "--no-network"]);
-        assert_eq!(bare.seed.config_drive, Some(None));
-        assert!(bare.no_network);
+        assert_eq!(
+            parse(&["--openstack-config-drive", "/dev/sr0"]).seed.config_drive,
+            Some(PathBuf::from("/dev/sr0"))
+        );
+    }
+
+    /// A path is now required, so a bare flag must be an error rather than
+    /// quietly consuming whatever follows it.
+    #[test]
+    fn config_drive_without_a_path_is_an_error() {
+        assert!(Args::from(["--openstack-config-drive"]).is_err());
     }
 
     #[test]

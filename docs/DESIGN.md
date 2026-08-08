@@ -289,12 +289,81 @@ store", which is why it is flagged rather than decided here. The options:
    already accepts as a generated unit.
 3. **Both:** `tmpfiles.extra` for persistence plus a oneshot to apply it now.
 
-Recommendation is 3, since 1 alone is wrong on first boot and 2 alone does not
-survive a reboot. Needs the maintainer, because it is the first place the
-mission statement's "no side effects" line actually binds.
+**Decided 2026-08-08: option 3.** 1 alone is wrong on first boot and 2 alone
+does not survive a reboot. The side effect is accepted deliberately, with
+`runcmd` as the precedent -- that is already a generated unit that runs
+commands. The README says so rather than letting the mission statement read as
+stricter than the code.
 
 
-## 7. Open
+## 7. Datasource and mount (M2)
+
+`datasource.rs` is a function of a directory tree and needs no privilege;
+`mount.rs` is the only thing that does, and stays thin for exactly that reason.
+The split pays for itself immediately: `--openstack-config-drive` accepts an
+already-unpacked directory for free, which is the path M6 offline mode needs,
+so that will be the same code rather than a second implementation.
+
+Verified on a booting VM with a real seed attached as a second virtio disk, not
+only in the unit tests:
+
+```
+config-2 (iso9660)          cidata (vfat)
+  /dev/disk/by-label/config-2   /dev/disk/by-label/cidata
+  layout: config-2              layout: cidata
+  meta-data: 50 bytes           meta-data: 23 bytes
+  user-data: 40 bytes           user-data: 34 bytes
+                                network-config: 11 bytes
+  clean unmount                 clean unmount
+```
+
+Both layouts, both filesystems, label discovery, and release of the mount --
+`/proc/mounts` carries nothing afterwards, which PLAN.md 9 requires.
+
+### 7.1 No libblkid
+
+`ucd` linked libblkid to find a device by label (`src/disk.c:355`) and to probe
+its type (`:391`). Neither is needed. udev has maintained
+`/dev/disk/by-label/` since long before that code was archived, and for the
+type the kernel is asked directly: attempt each supported filesystem and take
+the first that mounts. That is authoritative by construction and adds no
+dependency.
+
+The label lookup is case-insensitive. A lowercase label often reaches the
+medium uppercased because iso9660 volume identifiers are conventionally upper
+case and `mkisofs` will do that silently; matching only the exact string would
+be a no-seed boot that looks exactly like no seed being attached.
+
+### 7.2 Attempt order is a hint, not detection
+
+Trying iso9660 first on a vfat seed makes the kernel log `ISOFS: Unable to
+identify CD-ROM format` on every boot -- observed in the VM. The unit puts
+that on the console, which on a locked-root instance is the operator's only
+window, so a spurious error there is worth avoiding.
+
+`attempt_order()` sniffs for the ISO 9660 `CD001` magic at sector 16 and puts
+the likely type first. It is deliberately *ordering*, not detection: both
+filesystems are always attempted, so a wrong guess costs one extra syscall and
+nothing else. Re-verified in the VM: zero ISOFS complaints, same result.
+
+### 7.3 nosuid, which ucd omitted
+
+`ucd` mounted with `MS_NODEV|MS_NOEXEC|MS_RDONLY` (`src/lib.c:409`) and no
+`MS_NOSUID`. That reads as an oversight rather than a decision and is not
+carried over -- a setuid binary on a hostile vfat image is precisely what
+`nosuid` exists to stop, and PLAN.md 9 lists all four.
+
+### 7.4 `--openstack-config-drive` takes a required path
+
+`ucd` made it optional (`--openstack-config-drive [p]`). Not carried over. The
+bare form meant "search by label as usual", which is what omitting the flag
+already does -- and an optional value cannot be written `--flag value`, only
+`--flag=value`, so the spelling an operator reaches for first parsed as a stray
+positional argument and failed. Found by the integration tests, which is what
+they are for.
+
+
+## 8. Open
 
 - **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
   kernel config. A missing driver is a silent no-seed boot, not a build

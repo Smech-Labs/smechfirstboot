@@ -111,7 +111,7 @@ checked and every one of `ucd`'s modules now has a systemd executor.
 | `users` | `systemd-userdb-load-credentials.service`, via `userdb.user.<name>` |
 | `groups` | same, via `userdb.group.<name>`. NOT `sysusers.extra`, see 3.1 |
 | `ssh_authorized_keys` | the `sshAuthorizedKeys` field inside the userdb record |
-| `hostname` | **undecided, see 3.2** -- not `system.hostname`, which reaches nobody |
+| `hostname` | `/etc/hostname` via `tmpfiles.extra`, plus a oneshot to apply it now. See 3.2 |
 | `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 | `runcmd` | a generated oneshot unit |
 | `fbootcmd` | a generated oneshot unit, guarded on instance-id |
@@ -160,7 +160,7 @@ came up with no static device nodes in `/dev` and nothing reported an error.
 Nothing can be both after the seed device and before `sysusers`. Users and
 groups go through `userdb.user.<name>` and `userdb.group.<name>` only.
 
-### 3.2 `hostname` has no credential path -- open, blocks M3
+### 3.2 `hostname` has no credential path -- decided 2026-08-08
 
 Also `docs/DESIGN.md`, section 6. `system.hostname` is interpreted by PID 1,
 which never reads `/run/credstore`; no unit in a stock image imports it; and
@@ -168,10 +168,16 @@ which never reads `/run/credstore`; no unit in a stock image imports it; and
 (`ConditionFirstBoot=yes`). Tested: the credential lands correctly and the
 hostname does not change.
 
+**Decision: `/etc/hostname` via `tmpfiles.extra` for persistence, plus a
+generated oneshot running `hostnamectl` to apply it on this boot.** Neither
+half is sufficient alone -- the file is read by PID 1 long before we run, and
+the oneshot alone leaves nothing behind for the next boot.
+
 This is the first place the mission statement's "no side effects beyond the
-credential store" actually binds, so it is a maintainer decision. The options
-and a recommendation are in DESIGN.md section 6. Decide before M3 renders
-`hostname`; the other three M3 keywords are unaffected.
+credential store" binds, and the decision is to accept the side effect here.
+The precedent is `runcmd`, which is already a generated unit that runs
+commands. Say so plainly in the README rather than letting the mission
+statement read as stricter than the code.
 
 ---
 
