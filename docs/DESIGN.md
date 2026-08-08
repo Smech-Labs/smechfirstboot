@@ -482,11 +482,83 @@ is worse. An image with no `visudo` warns and proceeds, since no visudo means
 no sudo and the drop-in is inert anyway.
 
 
-## 9. Open
+## 9. Waiting for the seed device
 
-- **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
-  kernel config. A missing driver is a silent no-seed boot, not a build
-  failure.
+`instance-setup-pre-network.service` is `After=local-fs.target`, and
+`local-fs.target` is **not** ordered after udev finishes coldplug -- observed
+directly in a boot log, where `systemd-udev-trigger.service` completes *after*
+`local-fs.target` is reached. So the `/dev/disk/by-label/` symlink may not
+exist at the instant we first look.
+
+The window is worst on an image with no initramfs -- urlinux runs `NoInitrd` --
+whose block driver is a module, because nothing autoloads it until udev
+processes the coldplug event. A CD-ROM config drive is the case that matters:
+`sr_mod` modular with no initramfs means `/dev/sr0` appears late.
+
+Two independent mitigations, and this project should not rely on either alone:
+
+- **Kernel side:** make the drivers builtin, so the device exists at coldplug
+  rather than after a module load. See section 10.
+- **Here:** poll for the label for a bounded time (`--seed-timeout`, default 5
+  seconds) instead of looking once. Verified both ways in a VM -- a CD-ROM seed
+  is found on the first poll, and a boot with no seed at all gives up after
+  5.0s and continues.
+
+The cost is real and falls on the *seedless* boot, which pays the full timeout:
+boot-to-report went from about 4s to about 9s in the VM. An image that never
+carries a seed -- M6 offline provisioning, or a dogfood VM using SMBIOS
+credentials -- should set `--seed-timeout 0` in the unit rather than pay it
+every boot.
+
+Verified on a real CD-ROM attachment, which matters because every earlier VM
+test attached the seed as `if=virtio` and so exercised `virtio_blk`, never
+`sr_mod`. A real OpenStack config drive is usually an ISO9660 CD-ROM.
+
+
+## 10. Kernel configuration this depends on
+
+Confirmed present as `=y` in linux-kernel-stable 7.1.5-2 (checked by the
+maintainer against `/boot/config-7.1.5-stable`), so PLAN.md M1's open item is
+closed:
+
+```
+CONFIG_ISO9660_FS=y   CONFIG_FAT_FS=y     CONFIG_NLS=y
+CONFIG_JOLIET=y       CONFIG_MSDOS_FS=y   CONFIG_NLS_CODEPAGE_437=y
+CONFIG_ZISOFS=y       CONFIG_VFAT_FS=y    FAT_DEFAULT_CODEPAGE=437
+```
+
+Two things worth stating so a future re-sync does not quietly undo them.
+
+**`CONFIG_JOLIET` is not optional here.** Plain ISO 9660 level 1 truncates
+names to 8.3 uppercase, so `openstack/latest/meta_data.json` would not be at
+the path `datasource.rs` looks for. Rock Ridge has no separate symbol -- it
+comes with `CONFIG_ISO9660_FS` -- but Joliet does, and losing it turns a good
+seed into a silent no-seed boot. `mkisofs`/`xorrisofs` are normally invoked
+with `-J -r`, and the kernel has to be able to read both.
+
+**The block driver matters as much as the filesystem.** Filesystem support
+being builtin does not help if the device node is not there yet. For a CD-ROM
+config drive that means `CONFIG_CDROM` and `CONFIG_BLK_DEV_SR` -- *and* the
+controller driver underneath them (`CONFIG_ATA`, `CONFIG_ATA_PIIX`,
+`CONFIG_SATA_AHCI` for the usual qemu/OpenStack attachment). Promoting
+`sr_mod` to builtin while leaving `ata_piix` modular just moves the same
+no-initramfs race down one layer. `CONFIG_VIRTIO_BLK` covers the other common
+shape, a NoCloud seed attached as a virtio disk, which is what the tests in
+this repo have been exercising.
+
+None of these are asserted in `config/config-fragment`; they survive on
+`x86_64_defconfig` defaults with nothing to override them. Making them
+explicit is inert insurance -- `olddefconfig` yields an identical `.config` --
+and it is the only thing that would catch a fragment re-sync carrying
+`# CONFIG_ISO9660_FS is not set`.
+
+
+## 11. Open
+
+- **Kernel:** `CONFIG_ISO9660_FS`/`CONFIG_VFAT_FS` are confirmed `=y` (section
+  10). Still worth doing: promote `CONFIG_CDROM`/`CONFIG_BLK_DEV_SR` and their
+  controller drivers to builtin, and assert all of them explicitly in the
+  fragment.
 - **M5:** `pkg`'s exit-code contract -- what it returns for "package does not
   exist" versus "repo unreachable". PLAN.md 4.2 requires both to be non-fatal
   to the boot, but they deserve different log lines.

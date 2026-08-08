@@ -42,6 +42,11 @@ OPTIONS:
                       is testable unprivileged; M6 offline mode is the same
                       switch pointed at a staging tree.
     --no-network      Use local datasources only.
+    --seed-timeout N  Seconds to wait for a seed device to appear (default 5).
+                      local-fs.target is not ordered after udev finishes
+                      coldplug, so a seed on a slow-to-appear device can be
+                      missed without this. 0 disables the wait, for images that
+                      never carry a seed.
     --run-commands    Run the commands a previous run derived from the seed.
                       Invoked by instance-setup-commands.service; not useful
                       by hand.
@@ -99,6 +104,9 @@ pub struct Args {
     pub root_explicit: bool,
     pub seed: SeedSource,
     pub no_network: bool,
+    /// How long to wait for a seed device to appear. `None` means the built-in
+    /// default; zero means do not wait at all.
+    pub seed_timeout: Option<std::time::Duration>,
 }
 
 impl Args {
@@ -115,6 +123,7 @@ impl Args {
         let mut root = None;
         let mut seed = SeedSource::default();
         let mut no_network = false;
+        let mut seed_timeout = None;
 
         // from_args, not from_iter: the latter treats the first element as the
         // program name and drops it.
@@ -135,6 +144,10 @@ impl Args {
                     seed.metadata_file = Some(parser.value()?.into());
                 }
                 Long("no-network") => no_network = true,
+                Long("seed-timeout") => {
+                    let secs: u64 = parser.value()?.parse()?;
+                    seed_timeout = Some(std::time::Duration::from_secs(secs));
+                }
                 Short('V') | Long("version") => mode = Mode::Version,
                 Short('h') | Long("help") => mode = Mode::Help,
                 _ => return Err(arg.unexpected()),
@@ -147,6 +160,7 @@ impl Args {
             root: root.unwrap_or_else(|| PathBuf::from("/")),
             seed,
             no_network,
+            seed_timeout,
         })
     }
 }
@@ -214,6 +228,25 @@ mod tests {
         ]);
         assert_eq!(a.seed.user_data_file, Some(PathBuf::from("/seed/user-data")));
         assert_eq!(a.seed.metadata_file, Some(PathBuf::from("/seed/meta_data.json")));
+    }
+
+    #[test]
+    fn seed_timeout_is_parsed_and_zero_is_meaningful() {
+        assert_eq!(parse(&[]).seed_timeout, None);
+        assert_eq!(
+            parse(&["--seed-timeout", "12"]).seed_timeout,
+            Some(std::time::Duration::from_secs(12))
+        );
+        // Zero is "do not wait", not "use the default".
+        assert_eq!(
+            parse(&["--seed-timeout", "0"]).seed_timeout,
+            Some(std::time::Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn a_non_numeric_seed_timeout_is_an_error() {
+        assert!(Args::from(["--seed-timeout", "soon"]).is_err());
     }
 
     #[test]

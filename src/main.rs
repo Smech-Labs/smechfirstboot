@@ -23,6 +23,7 @@ mod userdb;
 
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use std::process::ExitCode;
 
 use args::{Args, Mode};
@@ -35,6 +36,26 @@ use datasource::{Layout, Seed};
 /// one code path, pointed at `/` in production and at a staging tree under
 /// test and in offline mode.
 const MOUNTPOINT: &str = "run/instance-setup/seed";
+
+/// How long to wait for a seed device to appear before concluding there is
+/// none, and how often to look.
+///
+/// This unit is `After=local-fs.target`, and `local-fs.target` is *not*
+/// ordered after udev finishes coldplug -- observed in a real boot,
+/// `systemd-udev-trigger.service` completes after it. So the by-label symlink
+/// may not exist yet at the instant we first look.
+///
+/// The window is worst on an image with no initramfs (urlinux runs `NoInitrd`)
+/// whose block driver is a module: nothing autoloads it until udev processes
+/// the coldplug event. Making the driver builtin shrinks the window; only
+/// waiting closes it. Doing both is the belt and braces this deserves, because
+/// the failure mode is a silent no-seed boot on a locked-root instance.
+///
+/// The cost is paid only when there is genuinely no seed, which is why it is
+/// seconds rather than a minute, and why `--seed-timeout 0` exists for images
+/// that never carry one.
+const SEED_WAIT_DEFAULT: Duration = Duration::from_secs(5);
+const SEED_POLL: Duration = Duration::from_millis(100);
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -113,19 +134,42 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
         return acquire_from(explicit, &args.root).map(Some);
     }
 
-    for layout in Layout::ALL {
-        let Some(device) = datasource::device_for_label(layout.label()) else {
-            continue;
-        };
-        eprintln!(
-            "<6>instance-setup: {} seed on {}",
-            layout.label(),
-            device.display()
-        );
-        let (seed, held) = acquire_from(&device, &args.root)?;
-        return Ok(Some((seed, held)));
+    let timeout = args.seed_timeout.unwrap_or(SEED_WAIT_DEFAULT);
+    let start = Instant::now();
+    let mut waited = false;
+    loop {
+        for layout in Layout::ALL {
+            let Some(device) = datasource::device_for_label(layout.label()) else {
+                continue;
+            };
+            if waited {
+                eprintln!(
+                    "<5>instance-setup: {} appeared after {:.1}s",
+                    layout.label(),
+                    start.elapsed().as_secs_f32()
+                );
+            }
+            eprintln!(
+                "<6>instance-setup: {} seed on {}",
+                layout.label(),
+                device.display()
+            );
+            let (seed, held) = acquire_from(&device, &args.root)?;
+            return Ok(Some((seed, held)));
+        }
+
+        if start.elapsed() >= timeout {
+            if !timeout.is_zero() {
+                eprintln!(
+                    "<5>instance-setup: no seed device after {:.1}s",
+                    timeout.as_secs_f32()
+                );
+            }
+            return Ok(None);
+        }
+        waited = true;
+        std::thread::sleep(SEED_POLL);
     }
-    Ok(None)
 }
 
 /// Read a seed from `path`, which may be an already-unpacked directory or a
