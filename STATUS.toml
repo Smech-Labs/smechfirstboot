@@ -1,24 +1,22 @@
 phase = "implementing"
 api_stable = false
 spec = "PLAN.md"
-progress_pct = 50
-last_updated = "2026-08-08"
+progress_pct = 60
+last_updated = "2026-08-09"
 notes = """
-M3 complete, and it satisfies the original request: a VM boots with root
-locked and no baked account, and the operator logs in over ssh as the
-seeded user with wheel membership, a private group, a home directory, the
-seeded hostname and a visudo-checked sudoers drop-in. Verified end to end
-against a real config-2 ISO, not just in unit tests.
-Four findings from that boot are in docs/DESIGN.md section 8: sshAuthorizedKeys
-is a flat array; uid/gid are required and nothing allocates them; a unit
-generated mid-boot never runs, so the command unit is static; and sshd needs
-an AuthorizedKeysCommand drop-in or seeded keys are inert.
-M2: datasource and mount, both layouts and filesystems verified in a VM.
-M1: unit ordering proven by boot. M0: scaffold, yaml-rust2, no proc-macro.
-Next: M4, the second mapping tranche -- write_files, envar, service,
-wait-for-network.
+M7 docs done: SECURITY.md per PLAN.md section 9, man/instance-setup.8 and
+man/cloud-config.5 authored in markdown with roff committed, make man-check
+and make distcheck both green. Remaining for M7: the recipe, which needs a
+hosted release tarball (code.foo-projects.org/sofar) and a designer rust_plan
+run for the crate closure -- 4 new recipes (arraydeque, encoding_rs, lexopt,
+yaml-rust2) plus a hashlink 0.11 line.
+M3 verified on a real urlinux boot: config-2 CD-ROM seed, user created,
+ssh login, sudo drop-in, hostname applied.
+Not yet implemented and recognised-but-skipped: write_files, envar, service,
+wait-for-network (M4); runcmd, fbootcmd, packages, instance-id guard (M5);
+offline mode (M6). A 0.1.0 package provisions identity only.
 """
 
 [blockers]
+external = ["release tarball URL not yet hosted", "crate closure needs designer rust_plan"]
 internal = []
-external = []

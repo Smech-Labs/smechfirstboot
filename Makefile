@@ -27,7 +27,12 @@ CARGO   ?= cargo
 INSTALL ?= install
 # Only needed to *regenerate* man pages, never to build or install them.
 MD2MAN       ?= pandoc
-MD2MAN_FLAGS ?= -s -t man
+# `-smart` off: pandoc otherwise turns the `--` this project uses in prose
+# into a typographic en-dash, which reaches the rendered page as non-ASCII
+# text. PLAN.md section 11 is ASCII-only including output, and flagger's
+# committed pages carry no en-dashes either. The one deliberate divergence
+# from flagger's Makefile.
+MD2MAN_FLAGS ?= -s -t man -f markdown-smart
 DISTDIR ?= dist
 TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
