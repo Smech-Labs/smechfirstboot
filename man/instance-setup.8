@@ -177,13 +177,6 @@ Where credentials are written, mode \f[CR]0700\f[R], each file
 Commands derived from the seed, as an array of argv arrays, executed by
 \f[CR]instance\-setup\-commands.service\f[R].
 Never a shell script: the contents come from an unauthenticated medium.
-.TP
-\f[CR]/etc/ssh/sshd_config.d/60\-instance\-setup\-userdb.conf\f[R]
-Points sshd\[aq]s \f[CR]AuthorizedKeysCommand\f[R] at
-\f[CR]userdbctl\f[R].
-Without it a seeded user\[aq]s \f[CR]sshAuthorizedKeys\f[R] is inert
-\-\- the record loads, the account resolves, and sshd still refuses the
-login.
 .SS SEE ALSO
 \f[CR]cloud\-config\f[R](5), \f[CR]systemd.system\-credentials\f[R](7),
 \f[CR]systemd\-userdbd\f[R](8), \f[CR]systemd\-tmpfiles\f[R](8),

@@ -465,13 +465,30 @@ AuthorizedKeysCommand /usr/bin/userdbctl ssh-authorized-keys %u
 AuthorizedKeysCommandUser root
 ```
 
-That drop-in ships in `sshd/60-instance-setup-userdb.conf`. It is the one file
-this project installs that is neither its own unit nor its binary. It is
-configuration rather than a patch to a systemd unit, so PLAN.md 5.1's rule
-still holds -- but without it the whole locked-root posture silently does not
-work, which is too important to leave as a line in a README.
+With those two lines in place, ssh login succeeded five seconds after boot.
 
-With it, ssh login succeeded five seconds after boot.
+This project shipped them for a while, as
+`sshd/60-instance-setup-userdb.conf` -- the one file it installed that was
+neither its own unit nor its binary. That was wrong, and the drop-in has been
+removed: **systemd already ships exactly these two directives**, as
+`/usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf`, byte-identical
+apart from the comment. Verified on the host, on systemd 257. Ours was a
+second copy of a file the dependency already provides, and shipping it made
+this package look like it had an opinion about sshd when it does not.
+
+The requirement did not go away, it moved to where it belongs -- **the image**.
+It is satisfied when `sshd_config` carries
+
+```
+Include /etc/ssh/sshd_config.d/*.conf
+```
+
+and the distribution links or copies systemd's drop-in into that directory.
+urlinux does both as of the openssh patch that accompanied
+`instance-setup-0.1.0-2`. An image that does neither still resolves the
+account and still refuses the login, with no error that points at the cause,
+so it is worth checking directly rather than assuming: `sshd -T | grep
+authorizedkeyscommand` on the composed tree answers it.
 
 ### 8.5 `sudo` is validated before it lands
 

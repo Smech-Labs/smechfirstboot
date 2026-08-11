@@ -139,11 +139,6 @@ and on the console.
     `instance-setup-commands.service`. Never a shell script: the contents come
     from an unauthenticated medium.
 
-`/etc/ssh/sshd_config.d/60-instance-setup-userdb.conf`
-:   Points sshd's `AuthorizedKeysCommand` at `userdbctl`. Without it a seeded
-    user's `sshAuthorizedKeys` is inert -- the record loads, the account
-    resolves, and sshd still refuses the login.
-
 ## SEE ALSO
 
 `cloud-config`(5), `systemd.system-credentials`(7), `systemd-userdbd`(8),

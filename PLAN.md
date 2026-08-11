@@ -174,8 +174,10 @@ All from real boots, all in `docs/DESIGN.md` section 8.
   transient records, and one malformed record fails the entire load -- every
   other user in the seed with it. `src/ids.rs` allocates.
 - **sshd does not consult userdb by default**, so `ssh_authorized_keys` is
-  inert without an `AuthorizedKeysCommand` drop-in. That drop-in now ships in
-  `sshd/`. Without it the locked-root posture silently does not work.
+  inert without an `AuthorizedKeysCommand` drop-in. systemd already ships one
+  (`/usr/lib/systemd/sshd_config.d/20-systemd-userdb.conf`), so this project
+  ships none -- the requirement is on the image, which must Include that
+  directory from `sshd_config`.
 
 ### 3.2 `hostname` has no credential path -- decided 2026-08-08
 

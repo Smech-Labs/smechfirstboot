@@ -20,8 +20,6 @@ BINDIR   ?= $(PREFIX)/bin
 UNITDIR  ?= $(PREFIX)/lib/systemd/system
 MANDIR   ?= $(PREFIX)/share/man
 DOCDIR   ?= $(PREFIX)/share/doc/$(NAME)
-# The stock sshd_config Includes this directory. See sshd/ and DESIGN.md 8.4.
-SSHDCONFDIR ?= /etc/ssh/sshd_config.d
 
 CARGO   ?= cargo
 INSTALL ?= install
@@ -115,10 +113,6 @@ install: build
 	@for f in systemd/*.service; do \
 		test -e "$$f" || continue; \
 		$(INSTALL) -D -m 0644 "$$f" $(DESTDIR)$(UNITDIR)/$${f#systemd/} || exit 1; \
-	done
-	@for f in sshd/*.conf; do \
-		test -e "$$f" || continue; \
-		$(INSTALL) -D -m 0644 "$$f" $(DESTDIR)$(SSHDCONFDIR)/$${f#sshd/} || exit 1; \
 	done
 	@for f in man/*.[0-9]; do \
 		test -e "$$f" || continue; \
