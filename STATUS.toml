@@ -14,7 +14,7 @@ M3 verified on a real urlinux boot: config-2 CD-ROM seed, user created,
 ssh login, sudo drop-in, hostname applied.
 Not yet implemented and recognised-but-skipped: write_files, envar, service,
 wait-for-network (M4); runcmd, fbootcmd, packages, instance-id guard (M5);
-offline mode (M6). A 0.1.0 package provisions identity only.
+offline mode (M6). The package provisions identity only.
 """
 
 [blockers]
