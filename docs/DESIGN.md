@@ -498,6 +498,59 @@ is written. A body visudo rejects is dropped with the reason logged and the
 is worse. An image with no `visudo` warns and proceeds, since no visudo means
 no sudo and the drop-in is inert anyway.
 
+### 8.6 A locked password denies key auth unless sshd uses PAM
+
+The one that cost the most to find, because every visible signal said the
+system was healthy. On the first urlinux image built with the packaged
+`instance-setup`, provisioning was perfect -- four credentials written, zero
+warnings, hostname applied -- and ssh still refused the login. Inside the
+guest, every check passed:
+
+```
+getent passwd clouduser              -> clouduser:x:1000:1000:...
+userdbctl user clouduser             -> Login OK: yes, SSH Pub. Key: 1
+userdbctl ssh-authorized-keys ...    -> ssh-ed25519 AAAA... (rc=0)
+sshd -T                              -> AuthorizedKeysCommand /usr/bin/userdbctl ...
+```
+
+The reason was one line in the journal, visible nowhere else:
+
+```
+sshd-session[281]: User clouduser not allowed because account is locked
+```
+
+OpenSSH's `allowed_user()` reads the shadow password and refuses the account
+outright when it is locked -- **before** any authentication method runs, so a
+perfectly good public key never gets a chance. `nss-systemd` renders our
+`hashedPassword: ["!"]` as `clouduser:!:::::::`, which is exactly that.
+
+That check is skipped entirely when `UsePAM yes`. It was not set: urlinux's
+openssh built `--with-pam` and shipped `/usr/lib/pam.d/sshd`, but never turned
+PAM on, and OpenSSH's compiled-in default is `no`. Dropping `UsePAM yes` into
+`sshd_config.d` on the running guest and reconnecting gave `Accepted publickey
+for clouduser` immediately, so the diagnosis is confirmed rather than inferred.
+
+**This is not a bug here, and the fix does not belong here.** `hashedPassword:
+["!"]` is correct and stays: `lock-passwd` defaults to true (PLAN.md 12.1),
+`ucd` spelled a locked password the same way, and a cloud account that
+authenticates by key must not also carry a usable password. A locked account
+reachable by key is the entire shape of a cloud image, and every distribution
+makes it work by setting `UsePAM yes`. The fix is in urlinux's openssh recipe.
+
+Two lessons worth keeping, since both cost real time:
+
+- **Symptom and cause were in different subsystems.** "ssh does not work" was
+  read as a network fault for two rounds. It was never the network -- the
+  virtio NIC bound, networkd ran, DHCP leased, and sshd completed key exchange
+  and offered `publickey`. Reaching the auth stage at all had already ruled the
+  network out, and that was visible in the very first `ssh -v` transcript.
+- **The failure is only in the journal.** With a locked-root image there is no
+  console login and the getty on `ttyS0` swallows the console once it starts,
+  so nothing about this reaches an outside observer. Diagnosing it needed a
+  cmdline-gated debug shell (`systemd.debug_shell=ttyS1`) on a throwaway
+  composition -- which is precisely the recovery path SECURITY.md describes,
+  used exactly as intended.
+
 
 ## 9. Waiting for the seed device
 
