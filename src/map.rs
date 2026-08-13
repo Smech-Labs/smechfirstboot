@@ -168,11 +168,12 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
                 }
             }
 
-            m.outputs.push(Output::Tmpfiles(tmpfiles_file_line(
-                &sudoers_path(&user.name),
-                "0440",
-                &body,
-            )));
+            match tmpfiles_file_line(&sudoers_path(&user.name), "0440", &body) {
+                Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+                Err(why) => m
+                    .warnings
+                    .push(format!("sudo: {}: drop-in not written: {why}", user.name)),
+            }
         }
     }
 
@@ -180,11 +181,10 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     // half alone is right -- PID 1 read /etc/hostname long before we ran, and
     // a command leaves nothing behind. See DESIGN.md section 6.
     if let Some(hostname) = &cfg.hostname {
-        m.outputs.push(Output::Tmpfiles(tmpfiles_file_line(
-            "/etc/hostname",
-            "0644",
-            &format!("{hostname}\n"),
-        )));
+        match tmpfiles_file_line("/etc/hostname", "0644", &format!("{hostname}\n")) {
+            Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+            Err(why) => m.warnings.push(format!("hostname: not persisted: {why}")),
+        }
         m.outputs.push(Output::Command(vec![
             "/usr/bin/hostnamectl".into(),
             "hostname".into(),
@@ -252,6 +252,15 @@ fn check_sudoers(body: &str) -> SudoersCheck {
     result
 }
 
+/// The largest argument `systemd-tmpfiles` will accept, after escaping.
+///
+/// Measured, not guessed: tmpfiles runs the argument through specifier
+/// expansion with a `PATH_MAX`-sized buffer, so 4095 bytes is written and 4096
+/// fails the whole line with "Failed to substitute specifiers in argument:
+/// File name too long". Checked against systemd 258; the buffer is `PATH_MAX`
+/// in every version that has had this code.
+const TMPFILES_ARG_MAX: usize = 4095;
+
 /// A `tmpfiles.d` line creating a file with the given contents.
 ///
 /// `f+` truncates and rewrites an existing file, where plain `f` leaves it
@@ -259,11 +268,18 @@ fn check_sudoers(body: &str) -> SudoersCheck {
 /// boot (PLAN.md 5.3), and a stale drop-in from a previous instance-id would
 /// otherwise survive forever.
 ///
-/// tmpfiles takes the contents as the final argument, so any newline in them
-/// has to be escaped or the line ends early and the rest becomes garbage
-/// directives.
-fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> String {
-    format!("f+ {} {mode} root root - {}\n", path, escape_tmpfiles(contents))
+/// `Err` carries a reason for the caller to warn with. Contents that do not
+/// fit are the caller's problem to report, because a line dropped here is a
+/// file that never appears, and PLAN.md 9 wants that loud.
+fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> Result<String, String> {
+    let escaped = escape_tmpfiles(contents);
+    if escaped.len() > TMPFILES_ARG_MAX {
+        return Err(format!(
+            "{} bytes of content exceed the {TMPFILES_ARG_MAX}-byte tmpfiles argument limit",
+            escaped.len()
+        ));
+    }
+    Ok(format!("f+ {path} {mode} root root - {escaped}\n"))
 }
 
 /// Escape file contents for a `tmpfiles.d` argument field.
@@ -482,6 +498,18 @@ mod tests {
         assert_eq!(escape_tmpfiles("100%"), "100%%");
         // and the backslash pass must not double-escape it
         assert_eq!(escape_tmpfiles("\\%"), "\\\\%%");
+    }
+
+    /// A line whose argument exceeds the limit is dropped by tmpfiles with no
+    /// file and no error, so it has to be caught here or it is invisible.
+    #[test]
+    fn oversized_contents_are_refused_rather_than_silently_dropped() {
+        assert!(tmpfiles_file_line("/etc/x", "0644", &"a".repeat(TMPFILES_ARG_MAX)).is_ok());
+        let err = tmpfiles_file_line("/etc/x", "0644", &"a".repeat(TMPFILES_ARG_MAX + 1))
+            .expect_err("must refuse");
+        assert!(err.contains("exceed"), "{err}");
+        // Escaping counts toward the limit: these expand to two bytes each.
+        assert!(tmpfiles_file_line("/etc/x", "0644", &"%".repeat(2049)).is_err());
     }
 
     /// DESIGN.md 6: the file alone is wrong on this boot, the command alone
