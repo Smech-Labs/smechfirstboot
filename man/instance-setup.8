@@ -156,6 +156,13 @@ T}@T{
 \f[CR]/etc/hostname\f[R] via \f[CR]tmpfiles.extra\f[R], plus a command
 to apply it now
 T}
+T{
+\f[CR]repos\f[R]
+T}@T{
+\f[CR]pkg\f[R] drop\-ins under \f[CR]/etc/pkg/\f[R] via
+\f[CR]tmpfiles.extra\f[R].
+See \f[B]pkg\-repos.d\f[R](5)
+T}
 .TE
 .PP
 An unknown keyword is a warning and a skip, never a failed boot.
@@ -177,8 +184,14 @@ Where credentials are written, mode \f[CR]0700\f[R], each file
 Commands derived from the seed, as an array of argv arrays, executed by
 \f[CR]instance\-setup\-commands.service\f[R].
 Never a shell script: the contents come from an unauthenticated medium.
+.TP
+\f[CR]/etc/pkg/repos.d/<priority>\-<name>.toml\f[R], \f[CR]/etc/pkg/<name>.root.json\f[R]
+Repository drop\-ins and trust anchors written from the seed\[aq]s
+\f[CR]repos\f[R] keyword, through \f[CR]tmpfiles.extra\f[R].
+Format: \f[B]pkg\-repos.d\f[R](5).
 .SS SEE ALSO
-\f[CR]cloud\-config\f[R](5), \f[CR]systemd.system\-credentials\f[R](7),
+\f[CR]cloud\-config\f[R](5), \f[CR]pkg\-repos.d\f[R](5),
+\f[CR]systemd.system\-credentials\f[R](7),
 \f[CR]systemd\-userdbd\f[R](8), \f[CR]systemd\-tmpfiles\f[R](8),
 \f[CR]userdbctl\f[R](1)
 .SS NOTES
@@ -186,5 +199,27 @@ Successor in scope, not in name, to \f[CR]micro\-config\-drive\f[R]
 (binary \f[CR]ucd\f[R]), archived by Intel on 2025\-08\-07.
 Materially smaller than its predecessor, because systemd now performs
 every action that tool had to implement itself.
+.SS The tmpfiles argument limit
+Every keyword that produces a \f[I]file\f[R] rather than a credential
+does it by writing a \f[CR]tmpfiles.d\f[R] line into the
+\f[CR]tmpfiles.extra\f[R] credential, with the file\[aq]s whole content
+as that line\[aq]s final argument.
+\f[CR]systemd\-tmpfiles\f[R] runs that argument through specifier
+expansion using a \f[CR]PATH_MAX\f[R]\-sized buffer, so content over
+\f[B]4095 bytes\f[R], counted after escaping, cannot be carried.
+This bounds \f[CR]sudo\f[R] drop\-ins, \f[CR]/etc/hostname\f[R] and
+\f[CR]repos\f[R] trust anchors alike.
+.PP
+A TUF root with one key measures well under 1KB, so real anchors fit.
+Content that does not is reported and the file is skipped, because the
+alternative is worse than a warning: \f[CR]systemd\-tmpfiles\f[R] drops
+an over\-long line, writes no file, and still exits 0.
+.PP
+For the same reason a literal \f[CR]%\f[R] in file content is escaped to
+\f[CR]%%\f[R] before it is written.
+An unrecognised specifier is not a warning either \-\- the line is
+dropped silently.
+Ordinary sudoers syntax such as \f[CR]%wheel\f[R] is the obvious way to
+hit this.
 .SH AUTHORS
 Auke Kok \f[CR]<sofar\[at]foo\-projects.org>\f[R].

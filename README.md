@@ -44,18 +44,31 @@ itself.
 
 ## What it does
 
+Implemented today:
+
 | cloud-config keyword | executed by |
 |---|---|
-| `users`, `groups` | `systemd-userdb-load-credentials`, `systemd-sysusers` |
+| `users`, `groups` | `systemd-userdb-load-credentials`, via `userdb.user.<name>` |
 | `ssh_authorized_keys` | the `sshAuthorizedKeys` field of the userdb record |
 | `sudo` (per user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
-| `hostname` | `systemd-firstboot`, via the `system.hostname` credential |
+| `hostname`, `fqdn` | `/etc/hostname` via `tmpfiles.extra`, plus a command to apply it now |
+| `repos` | `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`, per `pkg-repos.d`(5) |
+
+Recognised, in scope, and not implemented yet -- a seed using one is reported,
+not rejected:
+
+| cloud-config keyword | will be executed by |
+|---|---|
 | `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 | `envar` | an `/etc/environment.d/` drop-in |
 | `service` | enable/disable symlinks |
-| `runcmd`, `fbootcmd` | a generated oneshot unit |
-| `packages`, `package_upgrade` | a generated oneshot running `pkg`, post-network |
+| `runcmd`, `fbootcmd` | a static oneshot unit fed an argv list |
+| `packages`, `package_upgrade` | a oneshot running `pkg`, post-network |
 | `wait-for-network` | `systemd-networkd-wait-online.target` ordering |
+
+`hostname` does not go through the `system.hostname` credential, which would be
+the obvious route: PID 1 interprets that one itself and never reads
+`/run/credstore`, so it lands and does nothing. See `docs/DESIGN.md` section 6.
 
 Datasources are found by filesystem label: `config-2` (OpenStack) and `cidata`
 (NoCloud), on iso9660 or vfat. User-data is cloud-config YAML or a `#!`-prefixed

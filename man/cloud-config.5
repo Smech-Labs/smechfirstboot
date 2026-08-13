@@ -141,6 +141,100 @@ the running system, because neither alone is right: the kernel and PID 1
 read \f[CR]/etc/hostname\f[R] long before this runs, so the file alone
 takes effect only on the next boot, and applying it live alone leaves
 nothing behind.
+.SS repos
+A list of \f[CR]pkg\f[R] repositories to configure on the instance.
+Each entry becomes a drop\-in under \f[CR]/etc/pkg/repos.d/\f[R], and a
+remote repository\[aq]s trust anchor becomes a file beside it in
+\f[CR]/etc/pkg/\f[R].
+The drop\-in format, its keys and its naming convention are
+\f[B]pkg\-repos.d\f[R](5); the keys below are that page\[aq]s keys, with
+one deliberate difference noted under \f[CR]tuf_root\f[R].
+.TP
+\f[CR]name\f[R]
+Required.
+The repository name, as the chain and other drop\-ins\[aq]
+\f[CR]consumes\f[R] refer to it.
+Restricted here to letters, digits, \f[CR].\f[R], \f[CR]_\f[R] and
+\f[CR]\-\f[R], and it may not begin with a dot: the name becomes part of
+a filename, and the seed is unauthenticated.
+A name outside that set is reported and the repository is skipped.
+.TP
+\f[CR]url\f[R]
+Base URL of a remote repository.
+Requires \f[CR]tuf_root\f[R].
+Mutually exclusive with \f[CR]path\f[R].
+.TP
+\f[CR]path\f[R]
+Filesystem path to a local repository root.
+Mutually exclusive with \f[CR]url\f[R].
+No trust anchor is involved.
+.TP
+\f[CR]tuf_root\f[R]
+The TUF trust anchor\[aq]s \f[B]content\f[R], not its path.
+This is the one place this page departs from \f[B]pkg\-repos.d\f[R](5),
+where \f[CR]tuf_root\f[R] is a path: a seed cannot name a file that does
+not exist on the target yet, so it carries the bytes and
+\f[B]instance\-setup\f[R](8) writes them to
+\f[CR]/etc/pkg/<name>.root.json\f[R] and puts that path in the drop\-in.
+Required with \f[CR]url\f[R], and an error with \f[CR]path\f[R].
+.RS
+.PP
+A config drive is an out\-of\-band channel with respect to the
+repository URL, which is what an anchor requires \-\- see the TRUST
+ANCHORS section of \f[B]pkg\-repos.d\f[R](5) for why an anchor fetched
+over the URL it authenticates is worthless.
+.RE
+.TP
+\f[CR]priority\f[R]
+Integer chain priority, default 0.
+Higher sorts earlier.
+Also selects the drop\-in\[aq]s filename, which is
+\f[CR]/etc/pkg/repos.d/<priority>\-<name>.toml\f[R] with the priority
+zero\-padded to two digits and the name lowercased.
+.TP
+\f[CR]enabled\f[R]
+Boolean, default true.
+A disabled repository keeps its URL, anchor, priority and edges.
+.TP
+\f[CR]consumes\f[R]
+A list of repository names this one sits on top of.
+Every name must be configured, either elsewhere in the same document or
+already present in \f[CR]/etc/pkg/repos.d/\f[R] on the target \-\- an
+image bake writes \f[CR]Base\f[R], and a seed adding \f[CR]Common\f[R]
+above it is the ordinary case.
+.PP
+Unknown keys are an error, as they are in the drop\-in format itself.
+.IP
+.EX
+repos\f[B]:\f[R]
+  \f[B]\-\f[R] name\f[B]:\f[R] Base
+    url\f[B]:\f[R] http://repo.example:8082/Base
+    priority\f[B]:\f[R] 10
+    tuf_root\f[B]: \f[R]|
+      {\[dq]signed\[dq]: { ... }, \[dq]signatures\[dq]: [ ... ]}
+  \f[B]\-\f[R] name\f[B]:\f[R] Common
+    url\f[B]:\f[R] http://repo.example:8082/Common
+    priority\f[B]:\f[R] 20
+    consumes\f[B]:\f[R] \f[B][\f[R]Base\f[B]]\f[R]
+    tuf_root\f[B]: \f[R]|
+      {\[dq]signed\[dq]: { ... }, \[dq]signatures\[dq]: [ ... ]}
+.EE
+.PP
+A repository that would be refused by \f[CR]pkg\f[R] is reported and
+skipped rather than written.
+This is not tidiness: every one of \f[CR]pkg\f[R]\[aq]s drop\-in errors
+\-\- a duplicate name, a dangling \f[CR]consumes\f[R] edge,
+\f[CR]url\f[R] without \f[CR]tuf_root\f[R], both or neither of
+\f[CR]url\f[R] and \f[CR]path\f[R], an unknown key \-\- is a
+\f[I]load\-time\f[R] error, and a load\-time error is not scoped to the
+drop\-in that causes it.
+It refuses every later \f[CR]pkg\f[R] command, for every repository.
+Writing one through would cost the operator the repositories that were
+correct.
+.PP
+A trust anchor larger than 4095 bytes cannot be carried, and is
+reported.
+See the NOTES section of \f[B]instance\-setup\f[R](8).
 .SS Recognised but not yet implemented
 \f[CR]write_files\f[R], \f[CR]envar\f[R], \f[CR]service\f[R],
 \f[CR]runcmd\f[R], \f[CR]fbootcmd\f[R], \f[CR]packages\f[R],
@@ -148,6 +242,14 @@ nothing behind.
 recognised and reported as not implemented.
 They are in scope and land in later releases; a seed using them is not
 rejected.
+.PP
+Note that \f[CR]packages\f[R] is not yet implemented, so
+\f[CR]repos\f[R] configures repositories without installing anything
+from them.
+That is still the useful half on an instance whose \f[CR]pkg\f[R] has no
+repository in its chain, and the two are independent: repositories are
+configured in the sysinit phase, and package installation will run after
+the network is up.
 .SS NOT SUPPORTED
 Deliberately absent, and not planned: Ansible, Chef, Puppet, apt, snap,
 disk partitioning, and the rest of cloud\-init\[aq]s module surface.

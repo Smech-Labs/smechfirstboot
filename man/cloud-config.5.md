@@ -131,12 +131,97 @@ system, because neither alone is right: the kernel and PID 1 read
 `/etc/hostname` long before this runs, so the file alone takes effect only on
 the next boot, and applying it live alone leaves nothing behind.
 
+### repos
+
+A list of `pkg` repositories to configure on the instance. Each entry becomes
+a drop-in under `/etc/pkg/repos.d/`, and a remote repository's trust anchor
+becomes a file beside it in `/etc/pkg/`. The drop-in format, its keys and its
+naming convention are **pkg-repos.d**(5); the keys below are that page's keys,
+with one deliberate difference noted under `tuf_root`.
+
+`name`
+:   Required. The repository name, as the chain and other drop-ins' `consumes`
+    refer to it. Restricted here to letters, digits, `.`, `_` and `-`, and it
+    may not begin with a dot: the name becomes part of a filename, and the seed
+    is unauthenticated. A name outside that set is reported and the repository
+    is skipped.
+
+`url`
+:   Base URL of a remote repository. Requires `tuf_root`. Mutually exclusive
+    with `path`.
+
+`path`
+:   Filesystem path to a local repository root. Mutually exclusive with `url`.
+    No trust anchor is involved.
+
+`tuf_root`
+:   The TUF trust anchor's **content**, not its path. This is the one place
+    this page departs from **pkg-repos.d**(5), where `tuf_root` is a path: a
+    seed cannot name a file that does not exist on the target yet, so it
+    carries the bytes and **instance-setup**(8) writes them to
+    `/etc/pkg/<name>.root.json` and puts that path in the drop-in. Required
+    with `url`, and an error with `path`.
+
+    A config drive is an out-of-band channel with respect to the repository
+    URL, which is what an anchor requires -- see the TRUST ANCHORS section of
+    **pkg-repos.d**(5) for why an anchor fetched over the URL it authenticates
+    is worthless.
+
+`priority`
+:   Integer chain priority, default 0. Higher sorts earlier. Also selects the
+    drop-in's filename, which is `/etc/pkg/repos.d/<priority>-<name>.toml`
+    with the priority zero-padded to two digits and the name lowercased.
+
+`enabled`
+:   Boolean, default true. A disabled repository keeps its URL, anchor,
+    priority and edges.
+
+`consumes`
+:   A list of repository names this one sits on top of. Every name must be
+    configured, either elsewhere in the same document or already present in
+    `/etc/pkg/repos.d/` on the target -- an image bake writes `Base`, and a
+    seed adding `Common` above it is the ordinary case.
+
+Unknown keys are an error, as they are in the drop-in format itself.
+
+```yaml
+repos:
+  - name: Base
+    url: http://repo.example:8082/Base
+    priority: 10
+    tuf_root: |
+      {"signed": { ... }, "signatures": [ ... ]}
+  - name: Common
+    url: http://repo.example:8082/Common
+    priority: 20
+    consumes: [Base]
+    tuf_root: |
+      {"signed": { ... }, "signatures": [ ... ]}
+```
+
+A repository that would be refused by `pkg` is reported and skipped rather
+than written. This is not tidiness: every one of `pkg`'s drop-in errors -- a
+duplicate name, a dangling `consumes` edge, `url` without `tuf_root`, both or
+neither of `url` and `path`, an unknown key -- is a *load-time* error, and a
+load-time error is not scoped to the drop-in that causes it. It refuses every
+later `pkg` command, for every repository. Writing one through would cost the
+operator the repositories that were correct.
+
+A trust anchor larger than 4095 bytes cannot be carried, and is reported. See
+the NOTES section of **instance-setup**(8).
+
 ### Recognised but not yet implemented
 
 `write_files`, `envar`, `service`, `runcmd`, `fbootcmd`, `packages`,
 `package_upgrade` and `wait-for-network` are recognised and reported as not
 implemented. They are in scope and land in later releases; a seed using them
 is not rejected.
+
+Note that `packages` is not yet implemented, so `repos` configures
+repositories without installing anything from them. That is still the useful
+half on an instance whose `pkg` has no repository in its chain, and the two
+are independent: repositories are configured in the sysinit phase, and package
+installation will run after the network is up.
 
 ## NOT SUPPORTED
 

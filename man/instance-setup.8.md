@@ -117,6 +117,7 @@ The cloud-config keywords understood, and what executes each. See
 | `ssh_authorized_keys` | the `sshAuthorizedKeys` field inside the userdb record |
 | `sudo` (per user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
 | `hostname`, `fqdn` | `/etc/hostname` via `tmpfiles.extra`, plus a command to apply it now |
+| `repos` | `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`. See **pkg-repos.d**(5) |
 
 An unknown keyword is a warning and a skip, never a failed boot.
 
@@ -139,13 +140,36 @@ and on the console.
     `instance-setup-commands.service`. Never a shell script: the contents come
     from an unauthenticated medium.
 
+`/etc/pkg/repos.d/<priority>-<name>.toml`, `/etc/pkg/<name>.root.json`
+:   Repository drop-ins and trust anchors written from the seed's `repos`
+    keyword, through `tmpfiles.extra`. Format: **pkg-repos.d**(5).
+
 ## SEE ALSO
 
-`cloud-config`(5), `systemd.system-credentials`(7), `systemd-userdbd`(8),
-`systemd-tmpfiles`(8), `userdbctl`(1)
+`cloud-config`(5), `pkg-repos.d`(5), `systemd.system-credentials`(7),
+`systemd-userdbd`(8), `systemd-tmpfiles`(8), `userdbctl`(1)
 
 ## NOTES
 
 Successor in scope, not in name, to `micro-config-drive` (binary `ucd`),
 archived by Intel on 2025-08-07. Materially smaller than its predecessor,
 because systemd now performs every action that tool had to implement itself.
+
+### The tmpfiles argument limit
+
+Every keyword that produces a *file* rather than a credential does it by
+writing a `tmpfiles.d` line into the `tmpfiles.extra` credential, with the
+file's whole content as that line's final argument. `systemd-tmpfiles` runs
+that argument through specifier expansion using a `PATH_MAX`-sized buffer, so
+content over **4095 bytes**, counted after escaping, cannot be carried. This
+bounds `sudo` drop-ins, `/etc/hostname` and `repos` trust anchors alike.
+
+A TUF root with one key measures well under 1KB, so real anchors fit. Content
+that does not is reported and the file is skipped, because the alternative is
+worse than a warning: `systemd-tmpfiles` drops an over-long line, writes no
+file, and still exits 0.
+
+For the same reason a literal `%` in file content is escaped to `%%` before it
+is written. An unrecognised specifier is not a warning either -- the line is
+dropped silently. Ordinary sudoers syntax such as `%wheel` is the obvious way
+to hit this.
