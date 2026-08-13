@@ -1,8 +1,15 @@
 # instance-setup -- implementation plan
 
-Status: plan only. No code written yet. This document is the brief for the
-agent that builds it. Section 12's open questions were decided 2026-08-08 and
-that section now records the answers; nothing in it is still a question.
+Status: implementing. M0 through M3 are done and proven on a real boot; M7's
+docs are done. M4 is partially done: `repos` landed 2026-08-13, the rest of
+the tranche has not. See STATUS.toml for the current position and section 8
+for what each milestone means.
+
+This document began as the brief for the agent that builds it, and parts of it
+still read that way. Where it disagrees with the code, **the code is right**:
+this file is maintained behind the implementation, not ahead of it. Section
+12's open questions were decided 2026-08-08 and that section now records the
+answers; nothing in it is still a question.
 
 ```
 PROJECT = instance-setup
@@ -121,7 +128,11 @@ checked and every one of `ucd`'s modules now has a systemd executor.
 | `packages` | a generated oneshot running `pkg install`, post-network. See 4.2 |
 | `package_upgrade` | a generated oneshot running `pkg upgrade`, post-network |
 | `sudo` (per-user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
+| `repos` | `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`. See 4.6 |
 | ssh login | needs the sshd `AuthorizedKeysCommand` drop-in this ships. See 3.3 |
+
+`repos` is the one keyword here with no `ucd` ancestor: `ucd` ran on an image
+whose package manager was configured at bake time. See 4.6.
 
 Plus `--fix-disk`, which `systemd-repart` and `systemd-growfs` now do
 declaratively and better.
@@ -179,6 +190,37 @@ All from real boots, all in `docs/DESIGN.md` section 8.
   ships none -- the requirement is on the image, which must Include that
   directory from `sshd_config`.
 
+### 3.4 The `tmpfiles.extra` sink has two hard limits -- M4 finding
+
+Measured against systemd 258 on 2026-08-13, while building `repos`. Both apply
+to every keyword that produces a file rather than a credential, so they bound
+`sudo` and `hostname` retroactively, not just the keyword that found them.
+
+- **`%` is a specifier.** `systemd-tmpfiles` runs the argument field through
+  specifier expansion after decoding C escapes. An unrecognised specifier does
+  not warn: the line is dropped, no file appears, and `systemd-tmpfiles` still
+  exits 0. `%wheel` is entirely ordinary sudoers syntax, so this was reachable
+  from `sudo` from M3 onward and nobody would have seen it fail. `escape_tmpfiles`
+  now emits `%%`.
+- **The argument caps at 4095 bytes**, after escaping, because expansion uses a
+  `PATH_MAX` buffer. 4095 is written; 4096 fails the whole line with "Failed to
+  substitute specifiers in argument: File name too long". A TUF root with one
+  key measures under 1KB, so real trust anchors fit -- but a seed can supply
+  anything, so oversized content is refused with a warning rather than handed
+  to tmpfiles to drop silently.
+
+The general lesson is the one worth carrying into M4's remaining keywords:
+**this sink fails quiet.** A malformed `tmpfiles.d` line is not an error the
+boot surfaces, it is a file that never appears. Anything routed through
+`tmpfiles.extra` has to be validated here, before it is written, exactly as
+the sudoers drop-in is validated with `visudo -c`.
+
+That is also the argument against `write_files` accepting arbitrary content
+uncritically when it lands: a 4KB ceiling and a `%`-escaping rule are fine for
+a repository drop-in and awkward for a general "write this file" keyword. If
+`write_files` needs to carry more than that, it needs a sink that is not
+`tmpfiles.extra`, and that is a decision, not an implementation detail.
+
 ### 3.2 `hostname` has no credential path -- decided 2026-08-08
 
 Also `docs/DESIGN.md`, section 6. `system.hostname` is interpreted by PID 1,
@@ -210,7 +252,8 @@ statement read as stricter than the code.
   - `cidata` -- NoCloud. `meta-data`, `user-data`, optional `network-config`.
 - Filesystems: iso9660 and vfat, as `ucd` did.
 - Interpreters: cloud-config YAML, and `#!`-prefixed shell script user-data.
-- Every keyword in the table above.
+- Every keyword in the table above, including `repos` (4.6), which has no
+  `ucd` ancestor.
 - Emitting credentials, and generating units for the command keywords.
 - An offline mode so the composition layer can bake a seed at image build time.
 
@@ -236,6 +279,45 @@ Three constraints fall out of that and are not optional:
 
 Package names in a seed are attacker-supplied like everything else in it. Pass
 them to `pkg` as argv, never through a shell.
+
+### 4.6 `repos` -- in scope, first-class. Decided 2026-08-13
+
+An instance whose `pkg` has no repository in its chain cannot install
+anything, and `packages` (4.2) is worth nothing without one. The image bake
+can write `/etc/pkg` and today does not, so the seed is the path that exists.
+
+**`repos` is a first-class keyword, not sugar over `write_files`.** The
+alternative was considered and rejected. The drop-in format is
+`pkg-repos.d(5)`, and every one of its constraints -- `url` requires
+`tuf_root`, `url` and `path` are mutually exclusive, unknown keys are an
+error, names are unique, `consumes` edges must resolve -- is a **load-time**
+error in `pkg`. A load-time error is not scoped to the drop-in that causes it:
+it refuses every later `pkg` command, for every repository. So a seed that
+hand-writes a drop-in through `write_files` and gets one key wrong does not
+lose that repository, it loses the package manager. A keyword that knows the
+schema can refuse the bad entry and keep the rest, which is what it does.
+
+This is the same reasoning as the `visudo -c` check in decision 1, applied to
+a different subsystem, and it is the reason 4.5's "a keyword is a table entry"
+rule does not settle the question by itself. 4.5 is about not growing modules
+for keywords that are pure data. A keyword whose target format has
+whole-subsystem failure modes is not pure data.
+
+Two consequences worth stating:
+
+- `tuf_root` in a seed is the anchor's **content**; in a drop-in it is a
+  **path**. The seed cannot name a file that does not exist on the target yet.
+  `repos.rs` writes `/etc/pkg/<name>.root.json` and puts that path in the TOML.
+  A config drive is out-of-band with respect to the repository URL, which is
+  exactly what `pkg-repos.d(5)`'s TRUST ANCHORS section requires of an anchor.
+- The repository **name becomes a filename**, and the seed is unauthenticated.
+  It is restricted to `[A-Za-z0-9._-]` and may not start with a dot. This is
+  the one field in the keyword that could otherwise write an arbitrary file as
+  root, and it is tested as such.
+
+`repos` needs no network, so it runs from the pre-network unit and lands
+during sysinit, well before anything post-network could run `pkg install`.
+Repos-then-packages needs no new ordering work; 5.2's split already provides it.
 
 ### 4.3 Out of scope, and say so in the README
 
@@ -563,8 +645,20 @@ after is completeness.
 
 ### M4 -- mapping table, tranche two
 
-`write_files` -> `tmpfiles.extra`. `envar` -> environment.d drop-in. `service`
--> enable/disable. `wait-for-network` -> ordering.
+`repos` -> `pkg` drop-ins (**done**, 2026-08-13). `write_files` ->
+`tmpfiles.extra`. `envar` -> environment.d drop-in. `service` ->
+enable/disable. `wait-for-network` -> ordering.
+
+`repos` was taken first and out of the listed order, because it is what an
+instance needs before `packages` in M5 can mean anything, and because the
+image bake does not write `/etc/pkg` today. Design and rationale: 4.6. It
+found the two `tmpfiles.extra` limits recorded in 3.4, one of which was a live
+bug in M3's `sudo`.
+
+Read 3.4 before writing `write_files`. It is the keyword most likely to run
+into the 4095-byte ceiling, and the question of what to do about that is open:
+either the keyword documents the limit and refuses larger files, or file
+content stops going through `tmpfiles.extra`. Do not answer it by accident.
 
 ### M5 -- commands, packages, and instance-id
 
@@ -713,13 +807,29 @@ may revisit; reopening one is a conversation, not a commit.
 6. **YAML reader is `yaml-rust2`, hand-mapped.** Section 7.1 has the measured
    comparison and the reasons `saphyr` and `serde_yaml_ng` were rejected.
 
+7. **`repos` is a first-class keyword**, not sugar over `write_files`, and it
+   validates against `pkg-repos.d(5)` before writing. Decided 2026-08-13,
+   section 4.6. The deciding fact is that `pkg`'s drop-in errors are load-time
+   and unscoped: one bad drop-in refuses every later `pkg` command, for every
+   repository.
+
 ### Still open
 
-Nothing blocking M0. Two things to settle before the milestone that needs them:
+Settled by M1's real boot: `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are
+present in the curated kernel config, and the config-2 seed was read.
 
-- **M1:** confirm `CONFIG_ISO9660_FS` and `CONFIG_VFAT_FS` are in the curated
-  kernel config. Already flagged in M1; restated here because a missing driver
-  is a silent no-seed boot, not a build failure.
+Still to settle, each before the milestone that needs it:
+
+- **M4:** whether `write_files` lives with the 4095-byte `tmpfiles.extra`
+  ceiling (3.4) and documents it, or file content moves to a different sink.
+  `repos` lives with it because a trust anchor is under 1KB. A general
+  file-writing keyword has no such bound.
 - **M5:** the exact `pkg` invocation and its exit-code contract -- what `pkg`
   returns for "package does not exist" versus "repo unreachable", since 4.2
   requires both to be non-fatal but they deserve different log lines.
+- **M6 / compose:** `pkg-repos.d(5)` says the `/etc/pkg` layout "matches what
+  an image bake writes", and `compose-disk` writes no `/etc/pkg` at all. The
+  seed path now covers the runtime case, but that documented behaviour is
+  still not implemented anywhere, and offline mode is the point where this
+  project would be able to bake it. Not this project's bug to fix unilaterally
+  -- it is a urlinux decision -- but it should not be discovered a third time.

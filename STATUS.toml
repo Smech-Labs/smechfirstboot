@@ -1,9 +1,23 @@
 phase = "implementing"
 api_stable = false
 spec = "PLAN.md"
-progress_pct = 60
-last_updated = "2026-08-09"
+progress_pct = 65
+last_updated = "2026-08-13"
 notes = """
+M4 started out of order: the `repos` keyword landed, writing pkg-repos.d(5)
+drop-ins and TUF trust anchors under /etc/pkg via tmpfiles.extra. First-class
+rather than sugar over write_files, because pkg's drop-in errors are load-time
+and unscoped -- one bad file refuses every later pkg command for every repo --
+so the keyword validates the whole set and drops only the offender. PLAN.md 4.6
+and decision 7. Verified end to end: a two-repository seed through real
+systemd-tmpfiles produces exactly the man page's example layout, trust anchor
+byte-identical.
+It also found two tmpfiles.extra limits that bound every file-producing
+keyword, PLAN.md 3.4. `%` is a specifier and an unknown one drops the line
+with no file and exit 0 -- a live bug in M3's `sudo`, where `%wheel` is
+ordinary syntax, now escaped to `%%`. And the argument caps at 4095 bytes
+after escaping; oversized content is refused with a warning rather than
+dropped silently. Both retroactive to `sudo` and `hostname`.
 M7 docs done: SECURITY.md per PLAN.md section 9, man/instance-setup.8 and
 man/cloud-config.5 authored in markdown with roff committed, make man-check
 and make distcheck both green. Remaining for M7: the recipe, which needs a
@@ -13,8 +27,12 @@ yaml-rust2) plus a hashlink 0.11 line.
 M3 verified on a real urlinux boot: config-2 CD-ROM seed, user created,
 ssh login, sudo drop-in, hostname applied.
 Not yet implemented and recognised-but-skipped: write_files, envar, service,
-wait-for-network (M4); runcmd, fbootcmd, packages, instance-id guard (M5);
-offline mode (M6). The package provisions identity only.
+wait-for-network (rest of M4); runcmd, fbootcmd, packages, instance-id guard
+(M5); offline mode (M6). Repositories can now be provisioned; installing
+packages from them is still M5.
+Known gap, pre-existing: --user-data-file and --openstack-metadata-file parse
+but acquire_seed() honours only --openstack-config-drive, so they are
+currently inert.
 """
 
 [blockers]
