@@ -268,14 +268,22 @@ fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> String {
 
 /// Escape file contents for a `tmpfiles.d` argument field.
 ///
-/// systemd-tmpfiles decodes C-style escapes in the argument, so a literal
-/// backslash has to be doubled or it silently becomes something else. Order
-/// matters: backslash first, or the escapes introduced below get re-escaped.
+/// Two separate decoders run over this field and both have to be satisfied:
+///
+/// - systemd-tmpfiles decodes C-style escapes, so a literal backslash has to
+///   be doubled or it silently becomes something else. Order matters:
+///   backslash first, or the escapes introduced below get re-escaped.
+/// - It then runs **specifier expansion**, where `%` introduces a specifier.
+///   An unknown one does not warn: the line is dropped, `systemd-tmpfiles`
+///   still exits 0, and no file appears. Verified against systemd 258 with a
+///   sudoers body containing `%wheel`, which is entirely ordinary syntax.
+///   `%%` is the literal.
 fn escape_tmpfiles(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\n', "\\n")
         .replace('\t', "\\t")
         .replace('\r', "\\r")
+        .replace('%', "%%")
 }
 
 #[cfg(test)]
@@ -462,6 +470,18 @@ mod tests {
     #[test]
     fn backslashes_are_escaped_before_the_escapes_are_introduced() {
         assert_eq!(escape_tmpfiles("a\\b\nc"), "a\\\\b\\nc");
+    }
+
+    /// systemd-tmpfiles expands `%` specifiers in the argument, and an unknown
+    /// one drops the line while still exiting 0 -- no file, no error. Ordinary
+    /// sudoers uses `%group`, so this is reachable from the `sudo` keyword.
+    /// Verified against systemd 258.
+    #[test]
+    fn percent_is_escaped_because_tmpfiles_expands_specifiers() {
+        assert_eq!(escape_tmpfiles("%wheel ALL"), "%%wheel ALL");
+        assert_eq!(escape_tmpfiles("100%"), "100%%");
+        // and the backslash pass must not double-escape it
+        assert_eq!(escape_tmpfiles("\\%"), "\\\\%%");
     }
 
     /// DESIGN.md 6: the file alone is wrong on this boot, the command alone
