@@ -319,6 +319,61 @@ Two consequences worth stating:
 during sysinit, well before anything post-network could run `pkg install`.
 Repos-then-packages needs no new ordering work; 5.2's split already provides it.
 
+#### Why not shell out to `pkg repo add`?
+
+It exists, it writes exactly these two files, and it is better at it than this
+tool is. Asked and answered 2026-08-13; the answer is "not from here", and the
+reasons are about *where this code runs*, not about the command.
+
+- **It needs the network, and more than the network.** `pkg repo add` fetches
+  the anchor from `<base>/metadata/1.root.json` and then runs a full TUF
+  refresh against the live repository -- timestamp, snapshot, targets -- before
+  it writes anything (`pkg-repo(1)`, `pkg repo add`, steps 2 and 3). This runs
+  in the sysinit phase. Using the command would move `repos` behind the
+  post-network unit, which is still a stub until M5.
+- **It would make provisioning depend on the repository being up.** An anchor
+  that does not verify against the live repository is refused and nothing is
+  written. A transient network fault at first boot would then leave the
+  instance with *no* repositories rather than with repositories that do not
+  work yet. On a locked-root instance, inert-but-present beats absent.
+- **M6 offline mode cannot run it.** `compose-disk` baking a seed at image
+  build time stages files into a `--root` tree. There is no booted target to
+  run a command against. A file writer works in both modes; a CLI call works
+  in one.
+- **The seed carries better material than the command accepts.** `pkg repo add
+  --fingerprint` is genuinely non-interactive -- plain `--yes` will not satisfy
+  the TOFU prompt, by design -- but it takes a *fingerprint* and fetches the
+  *anchor* from the server. The seed carries the anchor bytes, which never
+  touch the server at all. `pkg-repos.d(5)` TRUST ANCHORS asks for exactly
+  that: an anchor arriving "with the installer, on removable media, baked into
+  a release image". A config drive is removable media. There is no `pkg repo
+  add` mode that accepts anchor bytes, so switching to the command would mean
+  a weaker seed format, not merely a different one.
+
+**What this costs, stated plainly**, because it is a real cost and not a
+rhetorical concession:
+
+- **Schema drift.** The TOML schema and its validation rules are duplicated in
+  `repos.rs`. If `pkg-repos.d(5)` grows a key, this writer falls behind and
+  nothing here notices. It is the same class of drift as the compose-disk gap
+  in section 12's "Still open".
+- **No chain validation.** `pkg repo add` proves the anchor verifies the
+  repository before writing it. This writes an anchor it never checks, so a
+  wrong or stale one surfaces at the first `pkg install` rather than at
+  provisioning time.
+- Auto-derived priority, and `consumes` taken from the repository's own
+  attested edge rather than from what the seed guessed.
+
+**The mitigation, for M5.** `pkg repo list --all` is documented as the cheap
+whole-directory validator: "a dangling edge, a cycle, a duplicate name, a
+missing `tuf_root`, or an unknown key fails here, naming the file"
+(`pkg-repo(1)`). When the post-network unit is finished, run it once before
+`packages` and log the result. That catches both costs above -- drift and a
+bad anchor -- without making provisioning depend on `pkg` or on the network,
+because by then the failure is a log line rather than a missing repository.
+Write the files early because that is the only thing that works pre-network
+and offline; let `pkg` confirm the result once it can.
+
 ### 4.3 Out of scope, and say so in the README
 
 - **`--fix-disk`.** `systemd-repart` and `x-systemd.growfs` are declared in the
@@ -677,6 +732,12 @@ finish it here.
 Tests: argv construction never goes through a shell; a package that does not
 resolve logs its name and leaves the unit non-fatal to the boot; the
 instance-id guard suppresses the second boot's install.
+
+Also here, per 4.6: run `pkg repo list --all` once from the post-network unit
+before `packages`, and log the outcome. It is the documented validator for the
+whole of `repos.d`, and it is the answer to the two things writing the
+drop-ins directly gives up -- schema drift and an unverified anchor. Log it;
+do not fail the boot on it.
 
 ### M6 -- offline mode
 
