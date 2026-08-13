@@ -18,6 +18,7 @@ mod ids;
 mod interpret;
 mod map;
 mod mount;
+mod repos;
 mod sink;
 mod userdb;
 

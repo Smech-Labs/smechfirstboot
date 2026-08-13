@@ -23,6 +23,7 @@ pub struct CloudConfig {
     /// Top-level `ssh_authorized_keys`, which apply to the first user.
     pub ssh_authorized_keys: Vec<String>,
     pub hostname: Option<String>,
+    pub repos: Vec<Repo>,
     /// Every key skipped, and why. Reported by the caller; never fatal.
     pub warnings: Vec<String>,
 }
@@ -60,6 +61,26 @@ pub struct Group {
     pub members: Vec<String>,
 }
 
+/// One `pkg` repository, as `pkg-repos.d(5)` describes it.
+///
+/// The field names are the drop-in's key names, with one deliberate
+/// difference: on disk `tuf_root` is a *path* to the trust anchor, and here it
+/// is the anchor's *content*. A seed cannot name a file that does not exist on
+/// the target yet, so it carries the bytes and `repos.rs` decides where they
+/// land. See the man page's TRUST ANCHORS section for why the anchor must
+/// arrive out-of-band like this rather than being fetched.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Repo {
+    pub name: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    /// The trust anchor's content, not its path. Required with `url`.
+    pub tuf_root: Option<String>,
+    pub priority: i64,
+    pub enabled: bool,
+    pub consumes: Vec<String>,
+}
+
 /// Keys this milestone implements. Anything else is warned about and skipped.
 ///
 /// Listed rather than inferred so that adding a keyword is a visible edit here
@@ -71,6 +92,8 @@ const KNOWN_KEYS: &[&str] = &[
     "ssh_authorized_keys",
     "hostname",
     "fqdn",
+    // M4, implemented
+    "repos",
     // Later milestones. Recognised so an operator's seed does not produce a
     // warning for something that is coming, but not yet acted on.
     "write_files",
@@ -122,6 +145,7 @@ impl CloudConfig {
             match key {
                 "users" => cfg.parse_users(value),
                 "groups" => cfg.parse_groups(value),
+                "repos" => cfg.parse_repos(value),
                 "ssh_authorized_keys" => {
                     cfg.ssh_authorized_keys = string_list(value);
                     if cfg.ssh_authorized_keys.is_empty() {
@@ -214,6 +238,68 @@ impl CloudConfig {
             return Err("no name".into());
         }
         Ok(u)
+    }
+
+    fn parse_repos(&mut self, value: &Yaml) {
+        let Some(items) = value.as_vec() else {
+            self.warnings.push("repos: not a list".into());
+            return;
+        };
+
+        for (i, item) in items.iter().enumerate() {
+            let Some(map) = item.as_hash() else {
+                self.warnings.push(format!("repos[{i}]: not a mapping"));
+                continue;
+            };
+            match Self::parse_repo(map) {
+                Ok(r) => self.repos.push(r),
+                Err(e) => self.warnings.push(format!("repos[{i}]: {e}")),
+            }
+        }
+    }
+
+    fn parse_repo(map: &yaml_rust2::yaml::Hash) -> Result<Repo, String> {
+        let mut r = Repo {
+            // pkg-repos.d(5): priority defaults to 0, enabled to true. Match
+            // the man page's defaults rather than inventing our own, so a
+            // drop-in this writes and one `pkg repo add` writes agree.
+            enabled: true,
+            ..Repo::default()
+        };
+
+        for (key, value) in map {
+            let Some(key) = key.as_str() else {
+                return Err("a non-string key".into());
+            };
+            match key {
+                "name" => r.name = value.as_str().unwrap_or_default().to_string(),
+                "url" => r.url = non_empty(value),
+                "path" => r.path = non_empty(value),
+                "tuf_root" => r.tuf_root = non_empty(value),
+                "priority" => {
+                    r.priority = value
+                        .as_i64()
+                        .ok_or("priority is not an integer".to_string())?
+                }
+                "enabled" => {
+                    r.enabled = value
+                        .as_bool()
+                        .ok_or("enabled is not a boolean".to_string())?
+                }
+                "consumes" => r.consumes = string_list(value),
+                // pkg-repos.d(5) KEYS: "Unknown keys are an error." Mirrored
+                // rather than softened to a warning, because pkg itself will
+                // refuse every later command over one -- so accepting a key we
+                // do not understand and writing it through would turn a
+                // typo in a seed into a machine that cannot install anything.
+                k => return Err(format!("unknown key {k:?}")),
+            }
+        }
+
+        if r.name.is_empty() {
+            return Err("no name".into());
+        }
+        Ok(r)
     }
 
     fn parse_groups(&mut self, value: &Yaml) {

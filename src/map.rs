@@ -18,6 +18,7 @@ use std::path::Path;
 
 use crate::ids::Allocator;
 use crate::interpret::cloud_config::{CloudConfig, Group};
+use crate::repos;
 use crate::userdb;
 
 /// One thing to write. The sink turns these into files.
@@ -192,7 +193,108 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
         ]));
     }
 
+    map_repos(cfg, root, &mut m);
+
     m
+}
+
+/// `repos` -> a `pkg-repos.d(5)` drop-in per repository, plus its trust anchor.
+///
+/// Split out because it is the one keyword whose validation is not local to a
+/// single entry: `consumes` edges and duplicate names are properties of the
+/// set, and both are hard errors in `pkg` that take down every repository
+/// rather than just the offending one. See `repos.rs`.
+fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
+    if cfg.repos.is_empty() {
+        return;
+    }
+
+    // Names that a consumes edge may legitimately point at: the ones this seed
+    // defines, plus the ones already configured on the target -- an image bake
+    // writes Base, and a seed adding Common on top of it is the ordinary case.
+    let mut known: Vec<String> = repos::configured_names(root);
+    for r in &cfg.repos {
+        known.push(r.name.clone());
+    }
+
+    let mut written: Vec<&str> = Vec::new();
+
+    for repo in &cfg.repos {
+        let invalid = if !repos::is_valid_name(&repo.name) {
+            Some(repos::Invalid::BadName)
+        } else if written.contains(&repo.name.as_str()) {
+            Some(repos::Invalid::Duplicate)
+        } else {
+            match (&repo.url, &repo.path) {
+                (Some(_), Some(_)) => Some(repos::Invalid::BothSources),
+                (None, None) => Some(repos::Invalid::NoSource),
+                (Some(_), None) if repo.tuf_root.is_none() => {
+                    Some(repos::Invalid::UrlWithoutAnchor)
+                }
+                (None, Some(_)) if repo.tuf_root.is_some() => {
+                    Some(repos::Invalid::AnchorWithoutUrl)
+                }
+                _ => repo
+                    .consumes
+                    .iter()
+                    .find(|c| !known.iter().any(|k| k == *c))
+                    .map(|c| repos::Invalid::DanglingConsume(c.clone())),
+            }
+        };
+
+        if let Some(invalid) = invalid {
+            // Dropped rather than written through. Every one of these is a
+            // load-time error in pkg, and a load-time error is not scoped to
+            // the drop-in that causes it -- it refuses every later pkg
+            // command. Writing a repository we know pkg will reject would
+            // cost the operator the working repositories too. Same reasoning
+            // as the visudo check above.
+            m.warnings.push(format!(
+                "repos: {}: not configured: {}",
+                repo.name,
+                invalid.reason()
+            ));
+            continue;
+        }
+
+        // The anchor first: the drop-in names its path, and a drop-in whose
+        // tuf_root points at a file that does not exist is a load error.
+        let anchor = match &repo.tuf_root {
+            Some(content) => {
+                let path = repos::anchor_path(&repo.name);
+                match tmpfiles_file_line(&path, "0644", content) {
+                    Ok(line) => {
+                        m.outputs.push(Output::Tmpfiles(line));
+                        Some(path)
+                    }
+                    Err(why) => {
+                        m.warnings.push(format!(
+                            "repos: {}: not configured, trust anchor not written: {why}",
+                            repo.name
+                        ));
+                        continue;
+                    }
+                }
+            }
+            None => None,
+        };
+
+        let dropin = repos::dropin_path(&repo.name, repo.priority);
+        match tmpfiles_file_line(&dropin, "0644", &repos::render(repo, anchor.as_deref())) {
+            Ok(line) => {
+                m.outputs.push(Output::Tmpfiles(line));
+                written.push(&repo.name);
+            }
+            Err(why) => {
+                // The anchor line is already queued and will land without a
+                // drop-in referring to it. That is inert rather than harmful:
+                // pkg reads repos.d, and an unreferenced .root.json in
+                // /etc/pkg is not part of any chain.
+                m.warnings
+                    .push(format!("repos: {}: not configured: {why}", repo.name));
+            }
+        }
+    }
 }
 
 /// Outcome of running the rendered sudoers body past `visudo -c`.
@@ -259,6 +361,11 @@ fn check_sudoers(body: &str) -> SudoersCheck {
 /// fails the whole line with "Failed to substitute specifiers in argument:
 /// File name too long". Checked against systemd 258; the buffer is `PATH_MAX`
 /// in every version that has had this code.
+///
+/// This is a real ceiling on what `tmpfiles.extra` can carry as a sink. A TUF
+/// root.json with one key measures under 1KB, so realistic trust anchors fit
+/// with room to spare -- but a seed can always supply something bigger, and
+/// the failure it would otherwise hit is a line that silently does nothing.
 const TMPFILES_ARG_MAX: usize = 4095;
 
 /// A `tmpfiles.d` line creating a file with the given contents.
@@ -510,6 +617,160 @@ mod tests {
         assert!(err.contains("exceed"), "{err}");
         // Escaping counts toward the limit: these expand to two bytes each.
         assert!(tmpfiles_file_line("/etc/x", "0644", &"%".repeat(2049)).is_err());
+    }
+
+    fn repo_seed(extra: &str) -> String {
+        format!("repos:\n  - name: Base\n    url: http://repo:8082/Base\n    tuf_root: '{{\"signed\":{{}}}}'\n{extra}")
+    }
+
+    /// The whole point: a seed becomes a drop-in and an anchor, at the paths
+    /// pkg-repos.d(5) specifies, with the drop-in naming the anchor it wrote.
+    #[test]
+    fn a_repo_becomes_a_drop_in_and_an_anchor() {
+        let m = map_str(&repo_seed("    priority: 10\n"));
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        let t = tmpfiles(&m);
+        assert_eq!(t.len(), 2, "{t:?}");
+
+        let anchor = t
+            .iter()
+            .find(|l| l.starts_with("f+ /etc/pkg/base.root.json "))
+            .expect("anchor");
+        assert!(anchor.contains(r#"{"signed":{}}"#), "{anchor}");
+
+        let dropin = t
+            .iter()
+            .find(|l| l.starts_with("f+ /etc/pkg/repos.d/10-base.toml "))
+            .expect("drop-in");
+        // Quotes need no tmpfiles escaping: the argument is the rest of the
+        // line, so only newlines, backslashes and `%` have to be encoded.
+        assert!(dropin.contains(r#"name = "Base""#), "{dropin}");
+        assert!(
+            dropin.contains(r#"tuf_root = "/etc/pkg/base.root.json""#),
+            "{dropin}"
+        );
+        assert!(dropin.contains("priority = 10"), "{dropin}");
+    }
+
+    /// pkg-repos.d(5) EXACTLY ONE OF url OR path, and url without an anchor.
+    /// Each is a load-time error in pkg that refuses every later command, so
+    /// none of them may be written through.
+    #[test]
+    fn the_man_pages_hard_errors_are_refused_before_they_are_written() {
+        for (seed, expect) in [
+            ("repos:\n  - name: Base\n", "exactly one of url or path"),
+            (
+                "repos:\n  - name: Base\n    url: http://r/B\n    path: /srv/b\n",
+                "mutually exclusive",
+            ),
+            (
+                "repos:\n  - name: Base\n    url: http://r/B\n",
+                "url requires tuf_root",
+            ),
+            (
+                "repos:\n  - name: Base\n    path: /srv/b\n    tuf_root: '{}'\n",
+                "meaningless with path",
+            ),
+        ] {
+            let m = map_str(seed);
+            assert!(tmpfiles(&m).is_empty(), "{seed}: wrote {:?}", tmpfiles(&m));
+            assert!(
+                m.warnings.iter().any(|w| w.contains(expect)),
+                "{seed}: {:?}",
+                m.warnings
+            );
+        }
+    }
+
+    /// A dangling consume edge refuses every later pkg command, for every
+    /// repository. Dropping the offender keeps the rest usable.
+    #[test]
+    fn a_dangling_consume_edge_is_refused_and_the_rest_survive() {
+        let m = map_str(&repo_seed(
+            "  - name: Common\n    url: http://repo:8082/Common\n    tuf_root: '{}'\n    consumes: [Nowhere]\n",
+        ));
+        let t = tmpfiles(&m);
+        assert!(t.iter().any(|l| l.contains("00-base.toml")), "{t:?}");
+        assert!(!t.iter().any(|l| l.contains("common.toml")), "{t:?}");
+        assert!(
+            m.warnings.iter().any(|w| w.contains("dangling consume")),
+            "{:?}",
+            m.warnings
+        );
+    }
+
+    /// An edge onto a repository defined later in the same seed is fine: pkg
+    /// reads the whole directory before resolving the chain.
+    #[test]
+    fn a_consume_edge_within_the_seed_resolves_in_either_order() {
+        let m = map_str(
+            "repos:\n  - name: Common\n    url: http://r/C\n    tuf_root: '{}'\n    consumes: [Base]\n  - name: Base\n    url: http://r/B\n    tuf_root: '{}'\n",
+        );
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        assert_eq!(tmpfiles(&m).len(), 4, "{:?}", tmpfiles(&m));
+    }
+
+    /// The seed is unauthenticated and the name becomes a path. A name that
+    /// escapes /etc/pkg must never reach a tmpfiles line.
+    #[test]
+    fn a_traversing_repo_name_never_reaches_a_tmpfiles_line() {
+        let m = map_str(
+            "repos:\n  - name: ../../etc/cron.d/x\n    url: http://r/B\n    tuf_root: '{}'\n",
+        );
+        assert!(tmpfiles(&m).is_empty(), "{:?}", tmpfiles(&m));
+        assert!(m.warnings.iter().any(|w| w.contains("name must be")), "{:?}", m.warnings);
+    }
+
+    /// Two drop-ins carrying the same name are refused by pkg, so the second
+    /// one is dropped rather than written.
+    #[test]
+    fn a_duplicate_repo_name_is_refused() {
+        let m = map_str(&repo_seed(
+            "  - name: Base\n    url: http://other/B\n    tuf_root: '{}'\n    priority: 5\n",
+        ));
+        let t = tmpfiles(&m);
+        assert!(!t.iter().any(|l| l.contains("05-base.toml")), "{t:?}");
+        assert!(m.warnings.iter().any(|w| w.contains("already configured")), "{:?}", m.warnings);
+    }
+
+    /// A local repository needs no anchor, and emitting one would be an error.
+    #[test]
+    fn a_path_repo_writes_one_file_and_no_anchor() {
+        let m = map_str("repos:\n  - name: Mirror\n    path: /srv/mirror\n    priority: 30\n");
+        let t = tmpfiles(&m);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!(t[0].starts_with("f+ /etc/pkg/repos.d/30-mirror.toml "), "{}", t[0]);
+        assert!(!t[0].contains("tuf_root"), "{}", t[0]);
+    }
+
+    /// pkg-repos.d(5): "Unknown keys are an error." A typo must not become a
+    /// machine that cannot install anything.
+    #[test]
+    fn an_unknown_repo_key_is_an_error_for_that_repo_only() {
+        let m = map_str(&repo_seed(
+            "  - name: Common\n    url: http://r/C\n    tuf_root: '{}'\n    gpgcheck: true\n",
+        ));
+        assert!(m.warnings.iter().any(|w| w.contains("unknown key")), "{:?}", m.warnings);
+        // Base still landed.
+        assert!(tmpfiles(&m).iter().any(|l| l.contains("00-base.toml")));
+    }
+
+    /// An anchor too large for the tmpfiles argument field leaves no drop-in
+    /// pointing at a file that was never written.
+    #[test]
+    fn an_oversized_anchor_drops_the_repo_not_just_the_anchor() {
+        let big = "x".repeat(TMPFILES_ARG_MAX + 1);
+        let m = map_str(&format!(
+            "repos:\n  - name: Base\n    url: http://r/B\n    tuf_root: '{big}'\n"
+        ));
+        assert!(!tmpfiles(&m).iter().any(|l| l.contains(".toml")), "{:?}", tmpfiles(&m));
+        assert!(m.warnings.iter().any(|w| w.contains("trust anchor")), "{:?}", m.warnings);
+    }
+
+    #[test]
+    fn no_repos_keyword_writes_nothing() {
+        let m = map_str("hostname: h\n");
+        assert!(!tmpfiles(&m).iter().any(|l| l.contains("/etc/pkg")));
     }
 
     /// DESIGN.md 6: the file alone is wrong on this boot, the command alone
