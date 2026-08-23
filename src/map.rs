@@ -194,8 +194,45 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     }
 
     map_repos(cfg, root, &mut m);
+    map_write_files(cfg, &mut m);
 
     m
+}
+
+/// `write_files` -> one `tmpfiles.extra` line per file.
+///
+/// The keyword exists for configuration with no record type and no keyword of
+/// its own. The case that drove it: gdm reads exactly `/etc/gdm/custom.conf`
+/// and has no drop-in directory, so pointing it at an autologin account is
+/// otherwise inexpressible from a seed.
+///
+/// `f+` creates leading directories, verified against systemd-tmpfiles rather
+/// than assumed -- which matters because a seed naming a path under a
+/// directory no package ships would otherwise produce nothing at all, exit 0,
+/// and no warning.
+///
+/// A file that cannot be written is warned about and the rest still go. PLAN.md
+/// 9: fail loud, boot anyway.
+fn map_write_files(cfg: &CloudConfig, m: &mut Mapped) {
+    for w in &cfg.write_files {
+        // cloud-init's owner is "user:group"; a bare name means that user and
+        // a group of the same name, which is what useradd would have made.
+        let (user, group) = match w.owner.split_once(':') {
+            Some((u, g)) => (u, g),
+            None => (w.owner.as_str(), w.owner.as_str()),
+        };
+        if user.is_empty() || group.is_empty() {
+            m.warnings
+                .push(format!("write_files {}: empty owner or group", w.path));
+            continue;
+        }
+        match tmpfiles_file_line_owned(&w.path, &w.permissions, user, group, &w.content) {
+            Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+            Err(why) => m
+                .warnings
+                .push(format!("write_files {}: not written: {why}", w.path)),
+        }
+    }
 }
 
 /// `repos` -> a `pkg-repos.d(5)` drop-in per repository, plus its trust anchor.
@@ -379,6 +416,20 @@ const TMPFILES_ARG_MAX: usize = 4095;
 /// fit are the caller's problem to report, because a line dropped here is a
 /// file that never appears, and PLAN.md 9 wants that loud.
 fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> Result<String, String> {
+    tmpfiles_file_line_owned(path, mode, "root", "root", contents)
+}
+
+/// As [`tmpfiles_file_line`], for content whose owner the seed chose.
+///
+/// Only `write_files` needs this. Everything else this file emits is system
+/// configuration that belongs to root by definition.
+fn tmpfiles_file_line_owned(
+    path: &str,
+    mode: &str,
+    user: &str,
+    group: &str,
+    contents: &str,
+) -> Result<String, String> {
     let escaped = escape_tmpfiles(contents);
     if escaped.len() > TMPFILES_ARG_MAX {
         return Err(format!(
@@ -386,7 +437,7 @@ fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> Result<String, 
             escaped.len()
         ));
     }
-    Ok(format!("f+ {path} {mode} root root - {escaped}\n"))
+    Ok(format!("f+ {path} {mode} {user} {group} - {escaped}\n"))
 }
 
 /// Escape file contents for a `tmpfiles.d` argument field.
@@ -506,6 +557,90 @@ mod tests {
     }
 
     /// PLAN.md 12 decision 1: nothing unless the seed asks.
+    #[test]
+    fn a_written_file_becomes_a_tmpfiles_line_with_its_own_mode_and_owner() {
+        let m = map_str(
+            "write_files:\n  - path: /etc/gdm/custom.conf\n    \
+             content: \"[daemon]\\nAutomaticLogin=live-usb-user\\n\"\n    \
+             permissions: \"0644\"\n",
+        );
+        let t = tmpfiles(&m);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!(t[0].starts_with("f+ /etc/gdm/custom.conf 0644 root root - "), "{}", t[0]);
+        // Newlines escaped, not literal: a raw newline ends the tmpfiles line
+        // and the rest of the file becomes a second, malformed directive.
+        assert!(t[0].contains("[daemon]\\nAutomaticLogin=live-usb-user"), "{}", t[0]);
+        assert_eq!(t[0].matches('\n').count(), 1, "content leaked a real newline");
+    }
+
+    #[test]
+    fn an_owner_reaches_the_line_and_a_bare_name_means_user_and_group() {
+        let m = map_str(
+            "write_files:\n  - path: /home/u/.config/x\n    content: hi\n    \
+             owner: live-usb-user\n    permissions: \"0600\"\n",
+        );
+        let t = tmpfiles(&m);
+        assert!(
+            t[0].starts_with("f+ /home/u/.config/x 0600 live-usb-user live-usb-user - "),
+            "{}",
+            t[0]
+        );
+
+        let m = map_str("write_files:\n  - path: /a\n    content: hi\n    owner: alice:staff\n");
+        assert!(tmpfiles(&m)[0].contains(" alice staff - "), "{:?}", tmpfiles(&m));
+    }
+
+    #[test]
+    fn a_seed_cannot_write_outside_the_tree_it_was_pointed_at() {
+        // f+ follows the path as given, so these have to die at parse time.
+        for bad in ["../../etc/shadow", "etc/passwd", "/etc/../../root/.ssh/x"] {
+            let m = map_str(&format!("write_files:\n  - path: {bad}\n    content: x\n"));
+            assert!(tmpfiles(&m).is_empty(), "{bad} was written");
+            assert!(!m.warnings.is_empty(), "{bad} was refused silently");
+        }
+    }
+
+    #[test]
+    fn a_key_that_would_change_the_content_is_refused_not_ignored() {
+        // Honouring the entry while dropping the key writes something the seed
+        // did not ask for, which is worse than writing nothing.
+        for key in ["encoding: b64", "append: true", "defer: true"] {
+            let m = map_str(&format!(
+                "write_files:\n  - path: /a\n    content: x\n    {key}\n"
+            ));
+            assert!(tmpfiles(&m).is_empty(), "{key} was honoured anyway");
+            assert!(
+                m.warnings.iter().any(|w| w.contains("not implemented")),
+                "{key}: {:?}",
+                m.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn one_bad_entry_does_not_take_the_others_with_it() {
+        let m = map_str(
+            "write_files:\n  - path: relative\n    content: x\n  \
+             - path: /etc/good.conf\n    content: y\n",
+        );
+        let t = tmpfiles(&m);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!(t[0].contains("/etc/good.conf"), "{}", t[0]);
+        assert!(!m.warnings.is_empty());
+    }
+
+    #[test]
+    fn content_over_the_tmpfiles_limit_is_warned_about_rather_than_truncated() {
+        let big = "a".repeat(TMPFILES_ARG_MAX + 1);
+        let m = map_str(&format!("write_files:\n  - path: /a\n    content: {big}\n"));
+        assert!(tmpfiles(&m).is_empty());
+        assert!(
+            m.warnings.iter().any(|w| w.contains("exceed")),
+            "{:?}",
+            m.warnings
+        );
+    }
+
     #[test]
     fn no_sudo_keyword_means_no_sudoers_file() {
         let m = map_str("users:\n  - name: op\n");

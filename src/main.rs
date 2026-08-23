@@ -23,7 +23,7 @@ mod sink;
 mod userdb;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::process::ExitCode;
 
@@ -129,6 +129,17 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// dropping it immediately would be correct too -- but returning it keeps the
 /// lifetime explicit rather than relying on that staying true.
 fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)>> {
+    // Explicit document files win over everything, including a named config
+    // drive: they are the narrowest thing the operator can have meant. Both
+    // were parsed and documented in --help from the start and neither was ever
+    // read here, so `--user-data-file` silently searched by label and reported
+    // "no seed found" -- the worst shape a dead flag can take, since the
+    // message describes a real condition and gives no hint the flag was
+    // ignored.
+    if args.seed.user_data_file.is_some() || args.seed.metadata_file.is_some() {
+        return acquire_from_files(args).map(Some);
+    }
+
     // An explicitly named tree or device wins over searching, as it did in ucd:
     // it is the image-build and debugging path, not a datasource.
     if let Some(explicit) = args.seed.config_drive.as_ref() {
@@ -171,6 +182,31 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
         waited = true;
         std::thread::sleep(SEED_POLL);
     }
+}
+
+/// Assemble a seed from documents named directly on the command line.
+///
+/// The layout is reported as NoCloud because it decides nothing here -- it
+/// selects document *paths* within a seed tree, and these paths came from the
+/// operator. Nothing is mounted, so there is no guard to return.
+fn acquire_from_files(args: &Args) -> io::Result<(Seed, Option<mount::Mounted>)> {
+    let read = |p: &Option<PathBuf>| -> io::Result<Option<Vec<u8>>> {
+        match p {
+            Some(path) => std::fs::read(path)
+                .map(Some)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+            None => Ok(None),
+        }
+    };
+    Ok((
+        Seed {
+            layout: Layout::NoCloud,
+            meta_data: read(&args.seed.metadata_file)?,
+            user_data: read(&args.seed.user_data_file)?,
+            network_config: None,
+        },
+        None,
+    ))
 }
 
 /// Read a seed from `path`, which may be an already-unpacked directory or a

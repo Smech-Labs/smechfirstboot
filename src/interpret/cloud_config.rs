@@ -24,8 +24,38 @@ pub struct CloudConfig {
     pub ssh_authorized_keys: Vec<String>,
     pub hostname: Option<String>,
     pub repos: Vec<Repo>,
+    pub write_files: Vec<WriteFile>,
     /// Every key skipped, and why. Reported by the caller; never fatal.
     pub warnings: Vec<String>,
+}
+
+/// One `write_files` entry: a file the seed wants on disk.
+///
+/// The keyword exists because some configuration has no record type and no
+/// keyword of its own. Pointing gdm at an autologin account is the case that
+/// drove this -- gdm reads exactly `/etc/gdm/custom.conf`, has no drop-in
+/// directory, and nothing else in cloud-config can express it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WriteFile {
+    /// Absolute path. Relative paths and `..` are refused rather than
+    /// resolved: this content comes from a seed, and a seed is not entitled
+    /// to name a file outside the tree it was pointed at.
+    pub path: String,
+    pub content: String,
+    /// Octal, as written. Defaults to cloud-init's `0644`.
+    pub permissions: String,
+    pub owner: String,
+}
+
+impl Default for WriteFile {
+    fn default() -> Self {
+        WriteFile {
+            path: String::new(),
+            content: String::new(),
+            permissions: "0644".into(),
+            owner: "root:root".into(),
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -94,9 +124,9 @@ const KNOWN_KEYS: &[&str] = &[
     "fqdn",
     // M4, implemented
     "repos",
+    "write_files",
     // Later milestones. Recognised so an operator's seed does not produce a
     // warning for something that is coming, but not yet acted on.
-    "write_files",
     "envar",
     "service",
     "runcmd",
@@ -146,6 +176,7 @@ impl CloudConfig {
                 "users" => cfg.parse_users(value),
                 "groups" => cfg.parse_groups(value),
                 "repos" => cfg.parse_repos(value),
+                "write_files" => cfg.parse_write_files(value),
                 "ssh_authorized_keys" => {
                     cfg.ssh_authorized_keys = string_list(value);
                     if cfg.ssh_authorized_keys.is_empty() {
@@ -238,6 +269,73 @@ impl CloudConfig {
             return Err("no name".into());
         }
         Ok(u)
+    }
+
+    fn parse_write_files(&mut self, value: &Yaml) {
+        let Some(items) = value.as_vec() else {
+            self.warnings.push("write_files: not a list".into());
+            return;
+        };
+        for (i, item) in items.iter().enumerate() {
+            let Some(map) = item.as_hash() else {
+                self.warnings
+                    .push(format!("write_files[{i}]: not a mapping"));
+                continue;
+            };
+            match Self::parse_write_file(map) {
+                Ok(w) => self.write_files.push(w),
+                Err(e) => self.warnings.push(format!("write_files[{i}]: {e}")),
+            }
+        }
+    }
+
+    fn parse_write_file(map: &yaml_rust2::yaml::Hash) -> Result<WriteFile, String> {
+        let mut w = WriteFile::default();
+        for (key, value) in map {
+            let Some(key) = key.as_str() else { continue };
+            match key {
+                "path" => w.path = value.as_str().unwrap_or_default().to_string(),
+                "content" => w.content = value.as_str().unwrap_or_default().to_string(),
+                "permissions" => {
+                    if let Some(p) = non_empty(value) {
+                        w.permissions = p;
+                    }
+                }
+                "owner" => {
+                    if let Some(o) = non_empty(value) {
+                        w.owner = o;
+                    }
+                }
+                // Refused rather than ignored. Every one of these changes what
+                // ends up in the file, so honouring the entry while dropping
+                // the key would write something the seed did not ask for --
+                // which is worse than not writing it at all.
+                "encoding" | "append" | "defer" => {
+                    return Err(format!("{key} is not implemented"))
+                }
+                _ => return Err(format!("unknown key {key:?}")),
+            }
+        }
+
+        if w.path.is_empty() {
+            return Err("no path".into());
+        }
+        // A seed is untrusted input. `f+` follows the path as given, so a
+        // relative one or a `..` component would let a seed write anywhere the
+        // tmpfiles run can reach.
+        if !w.path.starts_with('/') {
+            return Err(format!("path {:?} is not absolute", w.path));
+        }
+        if w.path.split('/').any(|c| c == "..") {
+            return Err(format!("path {:?} contains a .. component", w.path));
+        }
+        if !w.permissions.chars().all(|c| c.is_ascii_digit()) {
+            return Err(format!(
+                "permissions {:?} is not octal digits",
+                w.permissions
+            ));
+        }
+        Ok(w)
     }
 
     fn parse_repos(&mut self, value: &Yaml) {

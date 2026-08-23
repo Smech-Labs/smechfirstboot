@@ -119,7 +119,6 @@ checked and every one of `ucd`'s modules now has a systemd executor.
 | `groups` | same, via `userdb.group.<name>`. NOT `sysusers.extra`, see 3.1 |
 | `ssh_authorized_keys` | the `sshAuthorizedKeys` field inside the userdb record |
 | `hostname` | `/etc/hostname` via `tmpfiles.extra`, plus a oneshot to apply it now. See 3.2 |
-| `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 | `runcmd` | a generated oneshot unit |
 | `fbootcmd` | a generated oneshot unit, guarded on instance-id |
 | `envar` | an `/etc/environment.d/` drop-in, written via `tmpfiles.extra` |
@@ -701,8 +700,8 @@ after is completeness.
 ### M4 -- mapping table, tranche two
 
 `repos` -> `pkg` drop-ins (**done**, 2026-08-13). `write_files` ->
-`tmpfiles.extra`. `envar` -> environment.d drop-in. `service` ->
-enable/disable. `wait-for-network` -> ordering.
+`tmpfiles.extra` (**done**, 2026-08-23). `envar` -> environment.d drop-in.
+`service` -> enable/disable. `wait-for-network` -> ordering.
 
 `repos` was taken first and out of the listed order, because it is what an
 instance needs before `packages` in M5 can mean anything, and because the
@@ -710,10 +709,29 @@ image bake does not write `/etc/pkg` today. Design and rationale: 4.6. It
 found the two `tmpfiles.extra` limits recorded in 3.4, one of which was a live
 bug in M3's `sudo`.
 
-Read 3.4 before writing `write_files`. It is the keyword most likely to run
-into the 4095-byte ceiling, and the question of what to do about that is open:
-either the keyword documents the limit and refuses larger files, or file
-content stops going through `tmpfiles.extra`. Do not answer it by accident.
+**The 3.4 ceiling question is answered: the keyword documents the limit and
+refuses larger files.** Deliberately, not by accident. A file over 4095 bytes
+after escaping is reported and skipped; the others in the same seed are still
+written. The alternative -- moving file content off `tmpfiles.extra` -- is a
+new sink with its own ordering story against `systemd-tmpfiles-setup`, and
+nothing yet needs it: the case that drove the keyword is a 130-byte
+`/etc/gdm/custom.conf`. Revisit when a real seed hits the ceiling, which will
+show up as the warning this emits rather than as a silent truncation.
+
+Two smaller decisions made with it. `encoding`, `append` and `defer` are
+**refused rather than ignored**: each changes what ends up in the file, so
+honouring the entry while dropping the key writes something the seed did not
+ask for, which is worse than writing nothing. And an absolute path with no
+`..` component is enforced at parse time, because `f+` follows the path as
+given and a seed is untrusted input.
+
+`service` is now known to be more than unimplemented -- it cannot do the
+obvious thing. Enabling a unit from a seed cannot affect the boot the seed is
+read on: the transaction for `default.target` is resolved at the start of the
+boot, long before this runs in the sysinit phase, so a `.wants` symlink
+written here takes effect on the NEXT boot. Same constraint as `runcmd`, and
+it means unit enablement belongs in the image. Recorded here so M4 does not
+implement it and call it done.
 
 ### M5 -- commands, packages, and instance-id
 

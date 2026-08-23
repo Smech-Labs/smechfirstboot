@@ -53,13 +53,13 @@ Implemented today:
 | `sudo` (per user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
 | `hostname`, `fqdn` | `/etc/hostname` via `tmpfiles.extra`, plus a command to apply it now |
 | `repos` | `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`, per `pkg-repos.d`(5) |
+| `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 
 Recognised, in scope, and not implemented yet -- a seed using one is reported,
 not rejected:
 
 | cloud-config keyword | will be executed by |
 |---|---|
-| `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 | `envar` | an `/etc/environment.d/` drop-in |
 | `service` | enable/disable symlinks |
 | `runcmd`, `fbootcmd` | a static oneshot unit fed an argv list |

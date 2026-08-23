@@ -210,12 +210,63 @@ operator the repositories that were correct.
 A trust anchor larger than 4095 bytes cannot be carried, and is reported. See
 the NOTES section of **instance-setup**(8).
 
+### write_files
+
+A list of files to place on the instance. For configuration that has no record
+type and no keyword of its own -- the case it was implemented for is pointing
+**gdm**(8) at an autologin account, since gdm reads exactly
+`/etc/gdm/custom.conf` and has no drop-in directory.
+
+```
+#cloud-config
+write_files:
+  - path: /etc/gdm/custom.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      [daemon]
+      AutomaticLoginEnable=True
+      AutomaticLogin=live-usb-user
+```
+
+`path` is required and must be absolute. A relative path, or one containing a
+`..` component, is refused rather than resolved: this content comes from a
+seed, and a seed is not entitled to name a file outside the tree it was
+pointed at.
+
+`permissions` defaults to `0644` and is octal digits as written.
+`owner` defaults to `root:root`; a bare name means that user and a group of
+the same name.
+
+Leading directories are created, so a path under a directory no package ships
+still works.
+
+Files are written through `tmpfiles.extra`, so the 4095-byte limit in the
+NOTES section of **instance-setup**(8) applies to each file's contents. A file
+too large to carry is reported and skipped; the others are still written.
+
+`encoding`, `append` and `defer` are **refused**, not ignored. Each of them
+changes what ends up in the file, so honouring an entry while dropping the key
+would write something the seed did not ask for -- worse than writing nothing.
+An entry using one is reported and skipped.
+
+An existing file is truncated and rewritten. The seed is the source of truth
+on every boot, so a stale file from a previous instance would otherwise
+survive forever.
+
 ### Recognised but not yet implemented
 
-`write_files`, `envar`, `service`, `runcmd`, `fbootcmd`, `packages`,
-`package_upgrade` and `wait-for-network` are recognised and reported as not
-implemented. They are in scope and land in later releases; a seed using them
-is not rejected.
+`envar`, `service`, `runcmd`, `fbootcmd`, `packages`, `package_upgrade` and
+`wait-for-network` are recognised and reported as not implemented. They are in
+scope and land in later releases; a seed using them is not rejected.
+
+`service` deserves a note, because it looks like the obvious way to enable a
+unit from a seed and cannot be. Units are pulled in by the boot transaction
+for `default.target`, which systemd resolves at the *start* of the boot --
+long before this runs in the sysinit phase. A `.wants` symlink written here
+therefore takes effect on the *next* boot, not this one. That is the same
+constraint documented for `runcmd` in the sources, and it means unit
+enablement belongs in the image, not the seed.
 
 Note that `packages` is not yet implemented, so `repos` configures
 repositories without installing anything from them. That is still the useful

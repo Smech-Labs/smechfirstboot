@@ -1,9 +1,51 @@
 phase = "implementing"
 api_stable = false
 spec = "PLAN.md"
-progress_pct = 65
-last_updated = "2026-08-13"
+progress_pct = 72
+last_updated = "2026-08-23"
 notes = """
+2026-08-23 (write_files, and a flag that never worked): `write_files` is
+implemented -- each entry becomes one `f+` line on `tmpfiles.extra`, the same
+sink `repos` and `sudo` already use. Driven by the live-usb composition in
+urlinux, where gdm has to be pointed at an autologin account: gdm reads
+exactly /etc/gdm/custom.conf, has no drop-in directory, and nothing else in
+cloud-config can express that.
+
+PLAN.md 3.4 asked what to do about the 4095-byte ceiling and said not to
+answer it by accident. Answered deliberately: the keyword documents the limit
+and refuses larger files, reporting each one and still writing the rest. A new
+sink is a real design change with its own ordering story against
+systemd-tmpfiles-setup, and the case that drove this is a 130-byte file.
+
+`encoding`, `append` and `defer` are refused rather than ignored -- each
+changes what ends up in the file, so honouring the entry while dropping the
+key writes something the seed did not ask for. Paths must be absolute with no
+`..`: `f+` follows the path as given and a seed is untrusted input.
+
+Also learned, and recorded in PLAN.md so M4 does not implement `service` and
+call it done: enabling a unit from a seed cannot affect the boot the seed is
+read on. The transaction for default.target resolves at the start of the boot,
+long before this runs in sysinit, so a .wants symlink written here takes
+effect on the NEXT boot. Same constraint sink.rs documents for runcmd. Unit
+enablement belongs in the image.
+
+**Bug fixed on the way: `--user-data-file` and `--openstack-metadata-file`
+were parsed, documented in --help, and never read.** acquire_seed() consulted
+only `config_drive`, so both flags silently fell through to searching by label
+and reported "no seed found" -- the worst shape a dead flag can take, since
+that message describes a real condition and gives no hint the flag was
+ignored. Found because it blocked testing write_files. `--dump` against a file
+works now too, which is what makes a seed reviewable before it is written to a
+medium.
+
+tests/write_files.rs runs the generated lines through the REAL
+systemd-tmpfiles, on the same principle tests/seed.rs builds real filesystems:
+two decoders run over the argument field -- C escapes, then specifier
+expansion -- and getting either wrong drops the line while systemd-tmpfiles
+exits 0 and writes nothing. A string assertion cannot see that. It covers the
+gdm case byte for byte, a `%` in content (the `%wheel` bug's shape), and
+leading-directory creation (verified against the tool, not assumed).
+
 M4 started out of order: the `repos` keyword landed, writing pkg-repos.d(5)
 drop-ins and TUF trust anchors under /etc/pkg via tmpfiles.extra. First-class
 rather than sugar over write_files, because pkg's drop-in errors are load-time
