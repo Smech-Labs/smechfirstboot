@@ -100,8 +100,11 @@ Early. See `STATUS.toml` for the current phase, `PLAN.md` for the milestones
 and the decisions behind them, and `docs/DESIGN.md` for the design and the
 measurements that settled the dependency choices.
 
-The binary currently builds, parses its arguments, and refuses to run: the
-datasource layer is not written yet.
+The binary finds a seed by filesystem label or by an explicitly named path,
+reads its documents, and writes the credentials, `tmpfiles.extra` lines and
+command list for the keywords in the first table above. A keyword in the second
+table is reported and skipped, as is an entry this tool would otherwise have to
+guess about.
 
 ## Build
 

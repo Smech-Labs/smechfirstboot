@@ -4,6 +4,33 @@ spec = "PLAN.md"
 progress_pct = 72
 last_updated = "2026-08-23"
 notes = """
+2026-08-23 (review: a seed could write any file it liked): `write_files` wrote
+its `path`, `permissions` and `owner` into the tmpfiles line unescaped, and
+those are *fields*: whitespace-separated, with no escaping available for them.
+A newline in `path` ended the line and left the rest of the value standing as
+a directive of its own, so a seed could have systemd-tmpfiles create any file,
+with any mode and owner, as root. Exit 0, no warning. A bare space was the
+quiet version: it shifted the mode field along by one. Escaping the *contents*,
+which was done carefully, was never enough on its own. Refused at parse time
+now, and again in map.rs where the line is rendered, so a later keyword built
+from seed text cannot reintroduce it. `permissions` must be three or four
+octal digits: `0999` is digits, is not a mode, and costs the whole line.
+
+User and group names were unvalidated, and the sink's filename check was the
+only thing that caught one, part-way through apply(), as a hard error. So a
+seed with one bad name exited 1 with the earlier records already on disk and
+tmpfiles.extra, carrying every other keyword, never written. Validated at
+parse time now: a bad name is a warning and a skipped entry, like everything
+else malformed. A bad `primary-group` or `groups` *reference* drops the
+reference and keeps the account: systemd rejects a record over such a name,
+and one rejected record fails every other record in the same load.
+
+Smaller things from the same pass: the visudo staging file is created
+O_EXCL|O_NOFOLLOW at 0600 rather than written through a symlink somebody could
+have planted; two repo names differing only in case are the duplicate they
+become, since the drop-in filename is lowercased; a seed-supplied uid or gid
+the image already uses is honoured and now says so.
+
 2026-08-23 (write_files, and a flag that never worked): `write_files` is
 implemented -- each entry becomes one `f+` line on `tmpfiles.extra`, the same
 sink `repos` and `sudo` already use. Driven by the live-usb composition in

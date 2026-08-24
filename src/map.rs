@@ -49,6 +49,27 @@ fn sudoers_path(user: &str) -> String {
     format!("/etc/sudoers.d/50-instance-setup-{user}")
 }
 
+/// Reserve an id the seed named by number.
+///
+/// Honoured rather than refused, since an operator matching an account the
+/// image already has is a real thing. Never silent, though: two accounts
+/// sharing a uid own each other's files, and that is invisible until it is
+/// not.
+fn reserve_seeded(
+    alloc: &mut Allocator,
+    id: u32,
+    what: &str,
+    whose: &str,
+    warnings: &mut Vec<String>,
+) {
+    if alloc.is_taken(id) {
+        warnings.push(format!(
+            "{what} {id} requested for {whose} is already in use on this image"
+        ));
+    }
+    alloc.reserve(id);
+}
+
 pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     let mut m = Mapped {
         warnings: cfg.warnings.clone(),
@@ -60,15 +81,15 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     let mut alloc = Allocator::new(root);
     for u in &cfg.users {
         if let Some(uid) = u.uid {
-            alloc.reserve(uid);
+            reserve_seeded(&mut alloc, uid, "uid", &u.name, &mut m.warnings);
         }
         if let Some(gid) = u.gid {
-            alloc.reserve(gid);
+            reserve_seeded(&mut alloc, gid, "gid", &u.name, &mut m.warnings);
         }
     }
     for g in &cfg.groups {
         if let Some(gid) = g.gid {
-            alloc.reserve(gid);
+            reserve_seeded(&mut alloc, gid, "gid", &g.name, &mut m.warnings);
         }
     }
 
@@ -259,7 +280,7 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
     for repo in &cfg.repos {
         let invalid = if !repos::is_valid_name(&repo.name) {
             Some(repos::Invalid::BadName)
-        } else if written.contains(&repo.name.as_str()) {
+        } else if written.iter().any(|w| w.eq_ignore_ascii_case(&repo.name)) {
             Some(repos::Invalid::Duplicate)
         } else {
             match (&repo.url, &repo.path) {
@@ -349,11 +370,19 @@ pub enum SudoersCheck {
 /// The seed supplies raw sudoers lines, as `ucd` accepted, so the content is
 /// unauthenticated and arbitrary. `visudo -c` is the only real parser for it.
 ///
-/// The file is staged in `/run` with a restrictive mode and removed straight
-/// away: visudo needs a real path, and the body may name accounts an operator
-/// would rather not leave lying about.
+/// The file is staged with a restrictive mode and removed straight away:
+/// visudo needs a real path, and the body may name accounts an operator would
+/// rather not leave lying about.
+///
+/// Created `O_EXCL|O_NOFOLLOW` at 0600 rather than written with
+/// `std::fs::write`. This runs as root, the name is predictable from a pid,
+/// and a plain create follows a symlink somebody else planted, truncating
+/// whatever it points at. `O_EXCL` also means the mode is right from the first
+/// byte rather than one chmod later.
 fn check_sudoers(body: &str) -> SudoersCheck {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
+
+    use rustix::fs::{Mode, OFlags};
 
     let tmp = std::env::temp_dir().join(format!(
         "instance-setup-sudoers-{}-{}",
@@ -363,10 +392,20 @@ fn check_sudoers(body: &str) -> SudoersCheck {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    if std::fs::write(&tmp, body).is_err() {
+    let Ok(fd) = rustix::fs::open(
+        &tmp,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    ) else {
+        // Nothing was created, so there is nothing to clean up. With
+        // O_EXCL a name that is somehow already taken belongs to somebody
+        // else, who should keep it.
+        return SudoersCheck::Unchecked("cannot stage a file to check".into());
+    };
+    if std::fs::File::from(fd).write_all(body.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&tmp);
         return SudoersCheck::Unchecked("cannot stage a file to check".into());
     }
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
 
     let result = match std::process::Command::new("visudo").arg("-c").arg("-f").arg(&tmp).output() {
         Err(e) => SudoersCheck::Unchecked(format!("visudo: {e}")),
@@ -981,6 +1020,65 @@ mod tests {
         assert!(tmpfiles_file_line_owned("/etc/a", "0644", "ro ot", "root", "x").is_err());
         assert!(tmpfiles_file_line_owned("/etc/a", "0644", "root", "", "x").is_err());
         assert!(tmpfiles_file_line("/etc/a", "0644", "x").is_ok());
+    }
+
+    /// The drop-in filename is lowercased, so two names differing only in
+    /// case land on the same file. The second one has to be refused as the
+    /// duplicate it becomes.
+    #[test]
+    fn repo_names_differing_only_in_case_are_a_duplicate() {
+        let m = map_str(&repo_seed(
+            "  - name: BASE\n    url: http://other/B\n    tuf_root: '{}'\n",
+        ));
+        let t = tmpfiles(&m);
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert!(m.warnings.iter().any(|w| w.contains("already configured")), "{:?}", m.warnings);
+    }
+
+    /// Sharing a uid with an account the image already has is honoured and
+    /// reported. Silently sharing it is how two accounts come to own each
+    /// other's files.
+    #[test]
+    fn a_seed_id_the_image_already_uses_is_warned_about() {
+        let s = Scratch::new("taken");
+        std::fs::create_dir_all(s.0.join("etc")).expect("mkdir");
+        std::fs::write(s.0.join("etc/passwd"), "build:x:1000:1000::/home/build:/bin/sh\n")
+            .expect("write");
+
+        let cfg = CloudConfig::parse("users:\n  - name: op\n    uid: 1000\n").expect("parse");
+        let m = map(&cfg, &s.0);
+        assert!(
+            m.warnings.iter().any(|w| w.contains("uid 1000") && w.contains("already in use")),
+            "{:?}",
+            m.warnings
+        );
+        // Honoured, not refused: the seed asked for that number by name.
+        let creds = credentials(&m);
+        let op = creds.iter().find(|c| c.0 == "userdb.user.op").expect("op").1;
+        assert!(op.contains("\"uid\": 1000"), "{op}");
+    }
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!(
+                "instance-setup-map-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&dir).expect("scratch");
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]

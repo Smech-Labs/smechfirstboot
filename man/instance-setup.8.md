@@ -80,7 +80,11 @@ documents are in memory. See **security**(7) considerations in `SECURITY.md`.
     unprivileged against a temporary tree.
 
 `--no-network`
-:   Use local datasources only.
+:   Use local datasources only. Accepted and currently a no-op: every
+    datasource there is today is local, so the restriction already holds.
+    **instance-setup-pre-network.service** passes it so that stays true if an
+    HTTP metadata service is ever added, rather than the unit needing an edit
+    then.
 
 `--seed-timeout` *N*
 :   Seconds to wait for a seed device to appear, default 5. This unit is
@@ -118,6 +122,7 @@ The cloud-config keywords understood, and what executes each. See
 | `sudo` (per user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
 | `hostname`, `fqdn` | `/etc/hostname` via `tmpfiles.extra`, plus a command to apply it now |
 | `repos` | `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`. See **pkg-repos.d**(5) |
+| `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
 
 An unknown keyword is a warning and a skip, never a failed boot.
 

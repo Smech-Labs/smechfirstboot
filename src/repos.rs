@@ -54,7 +54,10 @@ impl Invalid {
             Invalid::BothSources => "url and path are mutually exclusive".into(),
             Invalid::UrlWithoutAnchor => "url requires tuf_root".into(),
             Invalid::AnchorWithoutUrl => "tuf_root is meaningless with path; no anchor is involved".into(),
-            Invalid::Duplicate => "a repository of this name is already configured".into(),
+            Invalid::Duplicate => "a repository of this name is already configured; \
+                 drop-in filenames are lowercased, so two names differing only \
+                 in case land on the same file"
+                .into(),
             Invalid::DanglingConsume(n) => format!(
                 "consumes {n:?}, which is not configured here or on the target; \
                  a dangling consume edge refuses every later pkg command"

@@ -41,7 +41,11 @@ OPTIONS:
                       sink takes its root as a parameter so the mapping layer
                       is testable unprivileged; M6 offline mode is the same
                       switch pointed at a staging tree.
-    --no-network      Use local datasources only.
+    --no-network      Use local datasources only. Accepted and currently a
+                      no-op: every datasource there is today is local, so it is
+                      already true. The pre-network unit passes it so that it
+                      stays true when IMDS lands (M8), rather than the unit
+                      needing an edit then.
     --seed-timeout N  Seconds to wait for a seed device to appear (default 5).
                       local-fs.target is not ordered after udev finishes
                       coldplug, so a seed on a slow-to-appear device can be
@@ -103,6 +107,10 @@ pub struct Args {
     /// deliberate staging tree from the default.
     pub root_explicit: bool,
     pub seed: SeedSource,
+    /// `--no-network`. Nothing reads it yet: every datasource is local, so
+    /// the restriction it asks for already holds. Kept rather than rejected
+    /// because `instance-setup-pre-network.service` passes it, and that is the
+    /// unit whose ordering makes it meaningful once M8 adds an HTTP one.
     pub no_network: bool,
     /// How long to wait for a seed device to appear. `None` means the built-in
     /// default; zero means do not wait at all.

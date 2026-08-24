@@ -90,6 +90,11 @@ exercisable unprivileged against a temporary tree.
 .TP
 \f[CR]\-\-no\-network\f[R]
 Use local datasources only.
+Accepted and currently a no\-op: every datasource there is today is
+local, so the restriction already holds.
+\f[B]instance\-setup\-pre\-network.service\f[R] passes it so that stays
+true if an HTTP metadata service is ever added, rather than the unit
+needing an edit then.
 .TP
 \f[CR]\-\-seed\-timeout\f[R] \f[I]N\f[R]
 Seconds to wait for a seed device to appear, default 5.
@@ -162,6 +167,11 @@ T}@T{
 \f[CR]pkg\f[R] drop\-ins under \f[CR]/etc/pkg/\f[R] via
 \f[CR]tmpfiles.extra\f[R].
 See \f[B]pkg\-repos.d\f[R](5)
+T}
+T{
+\f[CR]write_files\f[R]
+T}@T{
+\f[CR]systemd\-tmpfiles\f[R], via \f[CR]tmpfiles.extra\f[R]
 T}
 .TE
 .PP

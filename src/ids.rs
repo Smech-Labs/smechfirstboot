@@ -63,6 +63,13 @@ impl Allocator {
         self.taken.insert(id);
     }
 
+    /// Whether `id` is already spoken for, by the image or by an earlier
+    /// reservation. A seed naming one is honoured and warned about rather than
+    /// refused; see `map.rs`.
+    pub fn is_taken(&self, id: u32) -> bool {
+        self.taken.contains(&id)
+    }
+
     /// The next free id, or `None` if the range is exhausted.
     pub fn allocate(&mut self) -> Option<u32> {
         while self.next <= LAST_UID {
