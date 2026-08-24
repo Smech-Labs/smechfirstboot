@@ -31,6 +31,16 @@ Each entry is a mapping:
 \f[CR]name\f[R]
 Account name.
 Required; an entry without one is skipped.
+It must be 32 characters or fewer of \f[CR][A\-Za\-z0\-9._\-]\f[R] and
+may not begin with a dot or a dash: the name becomes a credential
+filename and a path under \f[CR]/etc/sudoers.d/\f[R], and the seed is
+unauthenticated.
+A name outside that set is reported and the account is skipped; the rest
+of the seed still lands.
+A \f[CR]primary\-group\f[R] or \f[CR]groups\f[R] entry outside it is
+reported and dropped, leaving the account itself intact: systemd rejects
+a record over such a name, and one rejected record fails every other
+record in the same load.
 .TP
 \f[CR]gecos\f[R]
 Real name, the \f[CR]realName\f[R] field of the resulting user record.
@@ -120,6 +130,9 @@ users\f[B]:\f[R]
 .SS groups
 A list of group names, or of single\-key mappings from a group name to
 its members.
+Group names and member names carry the same restriction as
+\f[CR]name\f[R] under \f[B]users\f[R], for the same reason, and one
+outside it is reported and skipped.
 Both spellings are accepted:
 .IP
 .EX

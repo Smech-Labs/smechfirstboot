@@ -31,7 +31,14 @@ cloud-config.
 A list of user definitions. Each entry is a mapping:
 
 `name`
-:   Account name. Required; an entry without one is skipped.
+:   Account name. Required; an entry without one is skipped. It must be 32
+    characters or fewer of `[A-Za-z0-9._-]` and may not begin with a dot or a
+    dash: the name becomes a credential filename and a path under
+    `/etc/sudoers.d/`, and the seed is unauthenticated. A name outside that set
+    is reported and the account is skipped; the rest of the seed still lands.
+    A `primary-group` or `groups` entry outside it is reported and dropped,
+    leaving the account itself intact: systemd rejects a record over such a
+    name, and one rejected record fails every other record in the same load.
 
 `gecos`
 :   Real name, the `realName` field of the resulting user record.
@@ -109,7 +116,9 @@ users:
 ### groups
 
 A list of group names, or of single-key mappings from a group name to its
-members. Both spellings are accepted:
+members. Group names and member names carry the same restriction as `name`
+under **users**, for the same reason, and one outside it is reported and
+skipped. Both spellings are accepted:
 
 ```yaml
 groups:

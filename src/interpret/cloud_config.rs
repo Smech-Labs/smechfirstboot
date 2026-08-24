@@ -225,7 +225,28 @@ impl CloudConfig {
                 continue;
             };
             match Self::parse_user(map) {
-                Ok(u) => self.users.push(u),
+                Ok(mut u) => {
+                    // A group *reference* is not a filename, so it cannot
+                    // escape anywhere. But a name systemd will not accept
+                    // fails the whole user record, and one rejected record
+                    // fails every other record in the same load. Drop the
+                    // reference and keep the account.
+                    if let Some(g) = u.primary_group.take_if(|g| !valid_account_name(g)) {
+                        self.warnings.push(format!(
+                            "users[{i}]: primary-group {g:?} is not a usable group name, ignored"
+                        ));
+                    }
+                    u.groups.retain(|g| {
+                        let ok = valid_account_name(g);
+                        if !ok {
+                            self.warnings.push(format!(
+                                "users[{i}]: group {g:?} is not a usable group name, ignored"
+                            ));
+                        }
+                        ok
+                    });
+                    self.users.push(u);
+                }
                 Err(e) => self.warnings.push(format!("users[{i}]: {e}")),
             }
         }
@@ -267,6 +288,9 @@ impl CloudConfig {
 
         if u.name.is_empty() {
             return Err("no name".into());
+        }
+        if !valid_account_name(&u.name) {
+            return Err(format!("name {:?} is not a usable account name", u.name));
         }
         Ok(u)
     }
@@ -435,6 +459,11 @@ impl CloudConfig {
 
         for (i, item) in items.iter().enumerate() {
             if let Some(name) = item.as_str() {
+                if !valid_account_name(name) {
+                    self.warnings
+                        .push(format!("groups[{i}]: {name:?} is not a usable group name, skipped"));
+                    continue;
+                }
                 self.groups.push(Group {
                     name: name.to_string(),
                     gid: None,
@@ -443,11 +472,23 @@ impl CloudConfig {
             } else if let Some(map) = item.as_hash() {
                 for (name, members) in map {
                     match name.as_str() {
-                        Some(name) if !name.is_empty() => self.groups.push(Group {
-                            name: name.to_string(),
-                            gid: None,
-                            members: string_list(members),
-                        }),
+                        Some(name) if valid_account_name(name) => {
+                            let mut members = string_list(members);
+                            members.retain(|m| {
+                                let ok = valid_account_name(m);
+                                if !ok {
+                                    self.warnings.push(format!(
+                                        "groups[{i}]: member {m:?} is not a usable account name, ignored"
+                                    ));
+                                }
+                                ok
+                            });
+                            self.groups.push(Group {
+                                name: name.to_string(),
+                                gid: None,
+                                members,
+                            });
+                        }
                         _ => self.warnings.push(format!("groups[{i}]: bad group name")),
                     }
                 }
@@ -778,6 +819,60 @@ users:
             ))
             .expect("parse");
             assert_eq!(!cfg.write_files.is_empty(), ok, "{mode}");
+        }
+    }
+
+    /// A name that cannot be a credential filename has to die here. The sink
+    /// rejects it too, but only part-way through writing: the records already
+    /// on disk stay, and tmpfiles.extra, which carries every other keyword in
+    /// the seed, never lands at all.
+    #[test]
+    fn a_user_name_that_is_not_an_account_name_is_skipped_not_fatal() {
+        let cfg = CloudConfig::parse(
+            "users:\n  - name: alice\n  - name: \"../../evil\"\n  - name: \"has space\"\n",
+        )
+        .expect("parse");
+        assert_eq!(cfg.users.len(), 1);
+        assert_eq!(cfg.users[0].name, "alice");
+        assert_eq!(cfg.warnings.len(), 2, "{:?}", cfg.warnings);
+    }
+
+    #[test]
+    fn a_bad_group_name_is_skipped_and_the_good_ones_survive() {
+        let cfg = CloudConfig::parse("groups:\n  - devs\n  - \"../../evil\"\n  - .hidden\n")
+            .expect("parse");
+        assert_eq!(cfg.groups.len(), 1);
+        assert_eq!(cfg.groups[0].name, "devs");
+        assert_eq!(cfg.warnings.len(), 2, "{:?}", cfg.warnings);
+    }
+
+    /// A reference is not a filename and cannot escape anywhere, but systemd
+    /// rejects the record over it, and one rejected record fails every other
+    /// record in the same load. Drop the reference, keep the account.
+    #[test]
+    fn unusable_group_references_are_dropped_and_the_account_survives() {
+        let cfg = CloudConfig::parse(
+            "users:\n  - name: op\n    primary-group: \"../evil\"\n    groups: [wheel, \"bad name\"]\n",
+        )
+        .expect("parse");
+        assert_eq!(cfg.users.len(), 1);
+        assert_eq!(cfg.users[0].primary_group, None);
+        assert_eq!(cfg.users[0].groups, vec!["wheel".to_string()]);
+        assert_eq!(cfg.warnings.len(), 2, "{:?}", cfg.warnings);
+    }
+
+    #[test]
+    fn a_bad_group_member_is_dropped() {
+        let cfg = CloudConfig::parse("groups:\n  - devs: [alice, \"../evil\"]\n").expect("parse");
+        assert_eq!(cfg.groups[0].members, vec!["alice".to_string()]);
+        assert!(cfg.warnings.iter().any(|w| w.contains("member")), "{:?}", cfg.warnings);
+    }
+
+    #[test]
+    fn ordinary_names_still_parse() {
+        for name in ["op", "live-usb-user", "svc_1", "a.b", "x"] {
+            let cfg = CloudConfig::parse(&format!("users:\n  - name: {name}\n")).expect("parse");
+            assert_eq!(cfg.users.len(), 1, "{name} was refused: {:?}", cfg.warnings);
         }
     }
 }
