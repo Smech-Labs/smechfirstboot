@@ -430,6 +430,17 @@ fn tmpfiles_file_line_owned(
     group: &str,
     contents: &str,
 ) -> Result<String, String> {
+    // Everything before the argument is a whitespace-separated *field*, and
+    // no escaping exists for those. The parser refuses a seed that would put
+    // whitespace or a newline in one, and this is the same check at the point
+    // the line is actually rendered: a second keyword mapping to a path built
+    // from seed text should not be able to reintroduce the injection.
+    for (what, field) in [("path", path), ("mode", mode), ("user", user), ("group", group)] {
+        if field.is_empty() || field.chars().any(|c| c.is_ascii_whitespace() || c.is_control()) {
+            return Err(format!("{what} {field:?} is not a single tmpfiles field"));
+        }
+    }
+
     let escaped = escape_tmpfiles(contents);
     if escaped.len() > TMPFILES_ARG_MAX {
         return Err(format!(
@@ -957,6 +968,19 @@ mod tests {
     fn parser_warnings_are_carried_through() {
         let m = map_str("nonsense_key: 1\n");
         assert!(m.warnings.iter().any(|w| w.contains("unknown keyword")), "{:?}", m.warnings);
+    }
+
+    /// The fields before the argument have no escaping of any kind, so the
+    /// renderer refuses one that is not a single field. The parser refuses
+    /// these too; this is the guard at the point the line is built, so a
+    /// keyword added later cannot reintroduce the injection.
+    #[test]
+    fn a_field_that_is_not_one_tmpfiles_field_is_refused() {
+        assert!(tmpfiles_file_line("/etc/a b", "0644", "x").is_err());
+        assert!(tmpfiles_file_line("/etc/a\nf+ /etc/cron.d/x 0755 root root - evil", "0644", "x").is_err());
+        assert!(tmpfiles_file_line_owned("/etc/a", "0644", "ro ot", "root", "x").is_err());
+        assert!(tmpfiles_file_line_owned("/etc/a", "0644", "root", "", "x").is_err());
+        assert!(tmpfiles_file_line("/etc/a", "0644", "x").is_ok());
     }
 
     #[test]

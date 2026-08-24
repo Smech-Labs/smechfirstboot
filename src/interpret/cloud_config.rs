@@ -329,10 +329,35 @@ impl CloudConfig {
         if w.path.split('/').any(|c| c == "..") {
             return Err(format!("path {:?} contains a .. component", w.path));
         }
-        if !w.permissions.chars().all(|c| c.is_ascii_digit()) {
+        // The path is a *field* of the tmpfiles line, not its argument.
+        // Fields are whitespace-separated and there is no escaping for them:
+        // a space shifts every later field along by one, and a newline ends
+        // the line outright and leaves the rest of the value standing as a
+        // directive of its own: an arbitrary file, mode and owner of the
+        // seed's choosing, created by systemd-tmpfiles as root. Escaping the
+        // *contents* (map.rs) is not enough on its own.
+        if w.path.chars().any(|c| c.is_ascii_whitespace() || c.is_control()) {
             return Err(format!(
-                "permissions {:?} is not octal digits",
+                "path {:?} contains whitespace or a control character",
+                w.path
+            ));
+        }
+        if !is_octal_mode(&w.permissions) {
+            return Err(format!(
+                "permissions {:?} is not three or four octal digits",
                 w.permissions
+            ));
+        }
+        // `owner` becomes two more fields of the same line and carries the
+        // same injection unless it is constrained to real account names.
+        let (user, group) = match w.owner.split_once(':') {
+            Some((u, g)) => (u, g),
+            None => (w.owner.as_str(), w.owner.as_str()),
+        };
+        if !valid_account_name(user) || !valid_account_name(group) {
+            return Err(format!(
+                "owner {:?} is not a user or user:group name",
+                w.owner
             ));
         }
         Ok(w)
@@ -439,6 +464,35 @@ impl CloudConfig {
 /// it into a valid id would assign an account somebody else's number.
 fn small_id(value: &Yaml) -> Option<u32> {
     u32::try_from(value.as_i64()?).ok()
+}
+
+/// A user or group name the seed supplied.
+///
+/// The name becomes a credential *filename* (`userdb.user.<name>`) and, for
+/// `sudo`, a path under `/etc/sudoers.d/`. The sink rejects a name that would
+/// escape its directory too, but it does so mid-write: by then the earlier
+/// records are on disk, and the aggregated `tmpfiles.extra`, carrying every
+/// other keyword in the seed, is not. Rejecting it here keeps a bad name to a
+/// warning and a skip, which is how every other malformed entry is handled.
+///
+/// The charset is the portable one `useradd`(8) accepts, without the trailing
+/// `$` that only means something for machine accounts. 32 is `useradd`'s own
+/// limit and systemd's `NAME_MAX` for a user name is not larger.
+fn valid_account_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && !name.starts_with('-')
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// `permissions`, as `systemd-tmpfiles` will read it: three or four octal
+/// digits. Decimal digits are not enough: `0999` is digits, is not a mode,
+/// and costs the whole line.
+fn is_octal_mode(s: &str) -> bool {
+    matches!(s.len(), 3 | 4) && s.bytes().all(|b| matches!(b, b'0'..=b'7'))
 }
 
 fn non_empty(value: &Yaml) -> Option<String> {
@@ -663,5 +717,67 @@ users:
     fn deep_nesting_does_not_overflow() {
         let deep = format!("a: {}{}", "[".repeat(300), "]".repeat(300));
         let _ = CloudConfig::parse(&deep);
+    }
+
+    /// A newline in `path` used to end the tmpfiles line and leave the rest
+    /// of the value standing as a directive of its own: a file at any path,
+    /// with any mode and owner, created by systemd-tmpfiles as root. The
+    /// contents are escaped; the fields before them cannot be.
+    #[test]
+    fn a_path_that_would_inject_a_tmpfiles_directive_is_refused() {
+        let cfg = CloudConfig::parse(
+            "write_files:\n  - path: \"/etc/ok.conf\\nf+ /etc/cron.d/x 0755 root root - evil\"\n    content: hi\n",
+        )
+        .expect("parse");
+        assert!(cfg.write_files.is_empty());
+        assert!(
+            cfg.warnings.iter().any(|w| w.contains("control character")),
+            "{:?}",
+            cfg.warnings
+        );
+    }
+
+    /// A space is the quiet version of the same bug: it shifts every later
+    /// field along by one, so the mode becomes whatever follows the space.
+    #[test]
+    fn a_path_with_a_space_is_refused() {
+        let cfg = CloudConfig::parse("write_files:\n  - path: \"/etc/a b\"\n    content: hi\n")
+            .expect("parse");
+        assert!(cfg.write_files.is_empty());
+        assert!(!cfg.warnings.is_empty());
+    }
+
+    /// `owner` reaches two more fields of the same line.
+    #[test]
+    fn an_owner_that_is_not_an_account_name_is_refused() {
+        for owner in [
+            "root root - injected",
+            "root\nf+ /etc/cron.d/x 0755 root root - evil",
+            "a:b:c",
+            "../../root",
+        ] {
+            let cfg = CloudConfig::parse(&format!(
+                "write_files:\n  - path: /etc/a\n    content: hi\n    owner: {owner:?}\n"
+            ))
+            .expect("parse");
+            assert!(cfg.write_files.is_empty(), "{owner:?} was accepted");
+            assert!(
+                cfg.warnings.iter().any(|w| w.contains("user or user:group")),
+                "{owner:?}: {:?}",
+                cfg.warnings
+            );
+        }
+    }
+
+    /// Digits are not a mode. tmpfiles drops the whole line over `0999`.
+    #[test]
+    fn permissions_must_be_octal() {
+        for (mode, ok) in [("0644", true), ("644", true), ("0999", false), ("06444", false)] {
+            let cfg = CloudConfig::parse(&format!(
+                "write_files:\n  - path: /etc/a\n    content: hi\n    permissions: \"{mode}\"\n"
+            ))
+            .expect("parse");
+            assert_eq!(!cfg.write_files.is_empty(), ok, "{mode}");
+        }
     }
 }

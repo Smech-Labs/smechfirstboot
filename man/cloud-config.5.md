@@ -232,11 +232,18 @@ write_files:
 `path` is required and must be absolute. A relative path, or one containing a
 `..` component, is refused rather than resolved: this content comes from a
 seed, and a seed is not entitled to name a file outside the tree it was
-pointed at.
+pointed at. A path containing whitespace or a control character is refused
+too, and that one is not cosmetic: the file is written through a `tmpfiles.d`
+line whose leading fields are whitespace-separated and have no escaping at
+all, so a space shifts every later field along by one and a newline ends the
+line and leaves the rest of the value standing as a directive of its own:
+any file, mode and owner the seed chose, created as root.
 
-`permissions` defaults to `0644` and is octal digits as written.
+`permissions` defaults to `0644` and must be three or four octal digits.
 `owner` defaults to `root:root`; a bare name means that user and a group of
-the same name.
+the same name. Both halves must be account names in the sense **users**
+describes, for the reason the paragraph above gives: they are fields of the
+same line.
 
 Leading directories are created, so a path under a directory no package ships
 still works.
