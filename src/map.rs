@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::ids::Allocator;
-use crate::interpret::cloud_config::{CloudConfig, Group};
+use crate::interpret::cloud_config::{self, CloudConfig, Group};
 use crate::repos;
 use crate::userdb;
 
@@ -479,6 +479,12 @@ fn tmpfiles_file_line_owned(
         if !is_single_tmpfiles_field(field) {
             return Err(format!("{what} {field:?} is not a single tmpfiles field"));
         }
+    }
+    // `0999` is digits, is not a mode, and costs the whole line. The parser
+    // refuses it for `write_files`; enforcing it here means a keyword added
+    // later cannot render one past this point either.
+    if !cloud_config::is_octal_mode(mode) {
+        return Err(format!("mode {mode:?} is not three or four octal digits"));
     }
 
     let escaped = escape_tmpfiles(contents);

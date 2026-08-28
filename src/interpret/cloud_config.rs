@@ -563,7 +563,7 @@ fn valid_account_name(name: &str) -> bool {
 /// `permissions`, as `systemd-tmpfiles` will read it: three or four octal
 /// digits. Decimal digits are not enough: `0999` is digits, is not a mode,
 /// and costs the whole line.
-fn is_octal_mode(s: &str) -> bool {
+pub fn is_octal_mode(s: &str) -> bool {
     matches!(s.len(), 3 | 4) && s.bytes().all(|b| matches!(b, b'0'..=b'7'))
 }
 
