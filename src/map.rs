@@ -42,6 +42,12 @@ pub struct Mapped {
     pub warnings: Vec<String>,
 }
 
+impl Mapped {
+    fn warn(&mut self, msg: String) {
+        self.warnings.push(msg);
+    }
+}
+
 /// Where a per-user sudoers drop-in goes. `50-` so an image's own policy can
 /// sort before or after it deliberately.
 fn sudoers_path(user: &str) -> String {
@@ -99,8 +105,7 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
         let gid = match g.gid.or_else(|| alloc.allocate()) {
             Some(gid) => gid,
             None => {
-                m.warnings
-                    .push(format!("groups: {}: no free gid, skipped", g.name));
+                m.warn(format!("groups: {}: no free gid, skipped", g.name));
                 continue;
             }
         };
@@ -116,14 +121,12 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     // silently dropping a key an operator supplied would be the worst kind of
     // quiet failure -- so say so.
     if !cfg.ssh_authorized_keys.is_empty() && cfg.users.is_empty() {
-        m.warnings
-            .push("ssh_authorized_keys: no users to attach them to, skipped".into());
+        m.warn("ssh_authorized_keys: no users to attach them to, skipped".into());
     }
 
     for (i, user) in cfg.users.iter().enumerate() {
         let Some(uid) = user.uid.or_else(|| alloc.allocate()) else {
-            m.warnings
-                .push(format!("users: {}: no free uid, skipped", user.name));
+            m.warn(format!("users: {}: no free uid, skipped", user.name));
             continue;
         };
 
@@ -176,14 +179,13 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
             match check_sudoers(&body) {
                 SudoersCheck::Valid => {}
                 SudoersCheck::Unchecked(why) => {
-                    m.warnings
-                        .push(format!("sudo: {}: not validated ({why})", user.name));
+                    m.warn(format!("sudo: {}: not validated ({why})", user.name));
                 }
                 SudoersCheck::Invalid(detail) => {
                     // A malformed drop-in that lands breaks sudo for every
                     // account on the system, which is worse than the
                     // escalation not appearing. Drop it and say so.
-                    m.warnings.push(format!(
+                    m.warn(format!(
                         "sudo: {}: rejected by visudo, drop-in not written: {detail}",
                         user.name
                     ));
@@ -193,9 +195,7 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
 
             match tmpfiles_file_line(&sudoers_path(&user.name), "0440", &body) {
                 Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
-                Err(why) => m
-                    .warnings
-                    .push(format!("sudo: {}: drop-in not written: {why}", user.name)),
+                Err(why) => m.warn(format!("sudo: {}: drop-in not written: {why}", user.name)),
             }
         }
     }
@@ -206,7 +206,7 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     if let Some(hostname) = &cfg.hostname {
         match tmpfiles_file_line("/etc/hostname", "0644", &format!("{hostname}\n")) {
             Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
-            Err(why) => m.warnings.push(format!("hostname: not persisted: {why}")),
+            Err(why) => m.warn(format!("hostname: not persisted: {why}")),
         }
         m.outputs.push(Output::Command(vec![
             "/usr/bin/hostnamectl".into(),
@@ -242,9 +242,7 @@ fn map_write_files(cfg: &CloudConfig, m: &mut Mapped) {
         let (user, group) = w.owner_parts();
         match tmpfiles_file_line_owned(&w.path, &w.permissions, user, group, &w.content) {
             Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
-            Err(why) => m
-                .warnings
-                .push(format!("write_files {}: not written: {why}", w.path)),
+            Err(why) => m.warn(format!("write_files {}: not written: {why}", w.path)),
         }
     }
 }
@@ -300,7 +298,7 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
             // command. Writing a repository we know pkg will reject would
             // cost the operator the working repositories too. Same reasoning
             // as the visudo check above.
-            m.warnings.push(format!(
+            m.warn(format!(
                 "repos: {}: not configured: {}",
                 repo.name,
                 invalid.reason()
@@ -319,7 +317,7 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
                         Some(path)
                     }
                     Err(why) => {
-                        m.warnings.push(format!(
+                        m.warn(format!(
                             "repos: {}: not configured, trust anchor not written: {why}",
                             repo.name
                         ));
@@ -341,8 +339,7 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
                 // drop-in referring to it. That is inert rather than harmful:
                 // pkg reads repos.d, and an unreferenced .root.json in
                 // /etc/pkg is not part of any chain.
-                m.warnings
-                    .push(format!("repos: {}: not configured: {why}", repo.name));
+                m.warn(format!("repos: {}: not configured: {why}", repo.name));
             }
         }
     }
