@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::ids::Allocator;
-use crate::interpret::cloud_config::{self, CloudConfig};
+use crate::interpret::cloud_config::{self, CloudConfig, User};
 use crate::repos;
 use crate::userdb;
 
@@ -84,30 +84,45 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     // Ids first, in one pass, so a seed-supplied uid is reserved before any
     // allocation can hand the same number to somebody else.
     let mut alloc = Allocator::new(root);
+    reserve_seeded_ids(cfg, &mut alloc, &mut m);
+
+    let group_gids = map_groups(cfg, &mut alloc, &mut m);
+    map_users(cfg, &mut alloc, &group_gids, &mut m);
+    map_hostname(cfg, &mut m);
+    map_repos(cfg, root, &mut m);
+    map_write_files(cfg, &mut m);
+
+    m
+}
+
+fn reserve_seeded_ids(cfg: &CloudConfig, alloc: &mut Allocator, m: &mut Mapped) {
     for u in &cfg.users {
         if let Some(uid) = u.uid {
-            reserve_seeded(&mut alloc, uid, "uid", &u.name, &mut m.warnings);
+            reserve_seeded(alloc, uid, "uid", &u.name, &mut m.warnings);
         }
         if let Some(gid) = u.gid {
-            reserve_seeded(&mut alloc, gid, "gid", &u.name, &mut m.warnings);
+            reserve_seeded(alloc, gid, "gid", &u.name, &mut m.warnings);
         }
     }
     for g in &cfg.groups {
         if let Some(gid) = g.gid {
-            reserve_seeded(&mut alloc, gid, "gid", &g.name, &mut m.warnings);
+            reserve_seeded(alloc, gid, "gid", &g.name, &mut m.warnings);
         }
     }
+}
 
-    // Named groups get their gid before users, so a user naming one as its
-    // primary group resolves to a real number rather than a fresh one.
-    let mut group_gids: BTreeMap<&str, u32> = BTreeMap::new();
+/// Named groups get their gid before users, so a user naming one as its
+/// primary group resolves to a real number rather than a fresh one.
+fn map_groups<'a>(
+    cfg: &'a CloudConfig,
+    alloc: &mut Allocator,
+    m: &mut Mapped,
+) -> BTreeMap<&'a str, u32> {
+    let mut group_gids = BTreeMap::new();
     for g in &cfg.groups {
-        let gid = match g.gid.or_else(|| alloc.allocate()) {
-            Some(gid) => gid,
-            None => {
-                m.warn(format!("groups: {}: no free gid, skipped", g.name));
-                continue;
-            }
+        let Some(gid) = g.gid.or_else(|| alloc.allocate()) else {
+            m.warn(format!("groups: {}: no free gid, skipped", g.name));
+            continue;
         };
         group_gids.insert(g.name.as_str(), gid);
         m.outputs.push(Output::Credential {
@@ -115,7 +130,15 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
             value: userdb::group_record(&g.name, gid, &g.members),
         });
     }
+    group_gids
+}
 
+fn map_users(
+    cfg: &CloudConfig,
+    alloc: &mut Allocator,
+    group_gids: &BTreeMap<&str, u32>,
+    m: &mut Mapped,
+) {
     // Top-level ssh_authorized_keys attach to the first user, which is what
     // cloud-config means by them. With no users they have nowhere to go, and
     // silently dropping a key an operator supplied would be the worst kind of
@@ -133,29 +156,24 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
         // The gid: an explicit one wins, then the named primary group if the
         // seed defined it, then a per-user group at the same number as the uid
         // -- which is what useradd does and what makes `memberOf` meaningful.
-        let (gid, own_group) = match user.gid {
-            Some(gid) => (gid, false),
-            None => match user
-                .primary_group
+        let named = user.gid.or_else(|| {
+            user.primary_group
                 .as_deref()
-                .and_then(|g| group_gids.get(g))
-            {
-                Some(&gid) => (gid, false),
-                None => {
-                    alloc.reserve(uid);
-                    (uid, true)
-                }
-            },
+                .and_then(|g| group_gids.get(g).copied())
+        });
+        let gid = match named {
+            Some(gid) => gid,
+            None => {
+                // A user with no group is a record systemd will load and
+                // nothing can own a file as. Emit the group its gid points at.
+                alloc.reserve(uid);
+                m.outputs.push(Output::Credential {
+                    name: userdb::group_credential(&user.name),
+                    value: userdb::group_record(&user.name, uid, &[]),
+                });
+                uid
+            }
         };
-
-        if own_group {
-            // A user with no group is a record systemd will load and nothing
-            // can own a file as. Emit the group the user's gid points at.
-            m.outputs.push(Output::Credential {
-                name: userdb::group_credential(&user.name),
-                value: userdb::group_record(&user.name, gid, &[]),
-            });
-        }
 
         let extra = if i == 0 {
             &cfg.ssh_authorized_keys[..]
@@ -167,58 +185,68 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
             value: userdb::user_record(user, uid, gid, extra),
         });
 
-        // PLAN.md 12 decision 1: no sudoers drop-in unless the seed asks.
-        if !user.sudo.is_empty() {
-            let mut body = format!("# instance-setup: sudo for {}\n", user.name);
-            for line in &user.sudo {
-                // ucd prepended the account name (cloud-config.5.md:185), so a
-                // seed says "ALL=(ALL) NOPASSWD:ALL" and means it for this user.
-                body.push_str(&format!("{} {}\n", user.name, line));
-            }
+        map_sudo(user, m);
+    }
+}
 
-            match check_sudoers(&body) {
-                SudoersCheck::Valid => {}
-                SudoersCheck::Unchecked(why) => {
-                    m.warn(format!("sudo: {}: not validated ({why})", user.name));
-                }
-                SudoersCheck::Invalid(detail) => {
-                    // A malformed drop-in that lands breaks sudo for every
-                    // account on the system, which is worse than the
-                    // escalation not appearing. Drop it and say so.
-                    m.warn(format!(
-                        "sudo: {}: rejected by visudo, drop-in not written: {detail}",
-                        user.name
-                    ));
-                    continue;
-                }
-            }
+/// `sudo` -> a per-user drop-in under `/etc/sudoers.d/`.
+///
+/// PLAN.md 12 decision 1: nothing is written unless the seed asks. Split out
+/// of the user loop so that a rejected drop-in returns from this and not from
+/// the loop body -- anything a later milestone appends per user would
+/// otherwise be skipped for exactly the users whose sudoers visudo refused.
+fn map_sudo(user: &User, m: &mut Mapped) {
+    if user.sudo.is_empty() {
+        return;
+    }
 
-            match tmpfiles_file_line(&sudoers_path(&user.name), "0440", &body) {
-                Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
-                Err(why) => m.warn(format!("sudo: {}: drop-in not written: {why}", user.name)),
-            }
+    let mut body = format!("# instance-setup: sudo for {}\n", user.name);
+    for line in &user.sudo {
+        // ucd prepended the account name (cloud-config.5.md:185), so a seed
+        // says "ALL=(ALL) NOPASSWD:ALL" and means it for this user.
+        body.push_str(&format!("{} {}\n", user.name, line));
+    }
+
+    match check_sudoers(&body) {
+        SudoersCheck::Valid => {}
+        SudoersCheck::Unchecked(why) => {
+            m.warn(format!("sudo: {}: not validated ({why})", user.name));
+        }
+        SudoersCheck::Invalid(detail) => {
+            // A malformed drop-in that lands breaks sudo for every account on
+            // the system, which is worse than the escalation not appearing.
+            // Drop it and say so.
+            m.warn(format!(
+                "sudo: {}: rejected by visudo, drop-in not written: {detail}",
+                user.name
+            ));
+            return;
         }
     }
 
-    // hostname: a file for the next boot and a command for this one. Neither
-    // half alone is right -- PID 1 read /etc/hostname long before we ran, and
-    // a command leaves nothing behind. See DESIGN.md section 6.
-    if let Some(hostname) = &cfg.hostname {
-        match tmpfiles_file_line("/etc/hostname", "0644", &format!("{hostname}\n")) {
-            Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
-            Err(why) => m.warn(format!("hostname: not persisted: {why}")),
-        }
-        m.outputs.push(Output::Command(vec![
-            "/usr/bin/hostnamectl".into(),
-            "hostname".into(),
-            hostname.clone(),
-        ]));
+    match tmpfiles_file_line(&sudoers_path(&user.name), "0440", &body) {
+        Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+        Err(why) => m.warn(format!("sudo: {}: drop-in not written: {why}", user.name)),
     }
+}
 
-    map_repos(cfg, root, &mut m);
-    map_write_files(cfg, &mut m);
-
-    m
+/// `hostname` -> a file for the next boot and a command for this one.
+///
+/// Neither half alone is right: PID 1 read /etc/hostname long before we ran,
+/// and a command leaves nothing behind. See DESIGN.md section 6.
+fn map_hostname(cfg: &CloudConfig, m: &mut Mapped) {
+    let Some(hostname) = &cfg.hostname else {
+        return;
+    };
+    match tmpfiles_file_line("/etc/hostname", "0644", &format!("{hostname}\n")) {
+        Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+        Err(why) => m.warn(format!("hostname: not persisted: {why}")),
+    }
+    m.outputs.push(Output::Command(vec![
+        "/usr/bin/hostnamectl".into(),
+        "hostname".into(),
+        hostname.clone(),
+    ]));
 }
 
 /// `write_files` -> one `tmpfiles.extra` line per file.
