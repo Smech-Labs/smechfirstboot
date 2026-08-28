@@ -244,7 +244,8 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     };
 
-    let user_data = seed.user_data.clone();
+    let mut seed = seed;
+    let user_data = seed.user_data.take();
     // Release the seed before writing anything: the documents are in memory,
     // and PLAN.md 9 wants a hostile filesystem unmounted at the first moment
     // it is no longer needed.
