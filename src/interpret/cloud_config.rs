@@ -487,38 +487,12 @@ impl CloudConfig {
 
         for (i, item) in items.iter().enumerate() {
             if let Some(name) = item.as_str() {
-                if !valid_account_name(name) {
-                    self.warnings.push(format!(
-                        "groups[{i}]: {name:?} is not a usable group name, skipped"
-                    ));
-                    continue;
-                }
-                self.groups.push(Group {
-                    name: name.to_string(),
-                    gid: None,
-                    members: Vec::new(),
-                });
+                self.push_group(i, name, Vec::new());
             } else if let Some(map) = item.as_hash() {
                 for (name, members) in map {
                     match name.as_str() {
-                        Some(name) if valid_account_name(name) => {
-                            let mut members = string_list(members);
-                            members.retain(|m| {
-                                let ok = valid_account_name(m);
-                                if !ok {
-                                    self.warnings.push(format!(
-                                        "groups[{i}]: member {m:?} is not a usable account name, ignored"
-                                    ));
-                                }
-                                ok
-                            });
-                            self.groups.push(Group {
-                                name: name.to_string(),
-                                gid: None,
-                                members,
-                            });
-                        }
-                        _ => self.warnings.push(format!("groups[{i}]: bad group name")),
+                        Some(name) => self.push_group(i, name, string_list(members)),
+                        None => self.warnings.push(format!("groups[{i}]: bad group name")),
                     }
                 }
             } else {
@@ -526,6 +500,29 @@ impl CloudConfig {
                     .push(format!("groups[{i}]: not a name or a mapping"));
             }
         }
+    }
+
+    fn push_group(&mut self, i: usize, name: &str, mut members: Vec<String>) {
+        if !valid_account_name(name) {
+            self.warnings.push(format!(
+                "groups[{i}]: {name:?} is not a usable group name, skipped"
+            ));
+            return;
+        }
+        members.retain(|m| {
+            let ok = valid_account_name(m);
+            if !ok {
+                self.warnings.push(format!(
+                    "groups[{i}]: member {m:?} is not a usable account name, ignored"
+                ));
+            }
+            ok
+        });
+        self.groups.push(Group {
+            name: name.to_string(),
+            gid: None,
+            members,
+        });
     }
 }
 
