@@ -218,6 +218,41 @@ mod tests {
     use super::*;
     use crate::testutil::Scratch;
 
+    /// The cap is on the seed's own documents, so the boundary is the part
+    /// that matters: exactly the limit is a legitimate seed, one byte more is
+    /// refused rather than allocated.
+    #[test]
+    fn a_document_at_the_cap_is_read_and_one_past_it_is_refused() {
+        let s = Scratch::new("cap");
+        s.write("meta-data", &vec![b'x'; DOCUMENT_MAX as usize]);
+        let read = read_optional(&s.0.join("meta-data")).expect("at the cap");
+        assert_eq!(read.map(|v| v.len()), Some(DOCUMENT_MAX as usize));
+
+        s.write("user-data", &vec![b'x'; DOCUMENT_MAX as usize + 1]);
+        let err = read_optional(&s.0.join("user-data")).expect_err("over the cap");
+        assert!(err.to_string().contains("seed document limit"), "{err}");
+    }
+
+    /// Absence is not an error: a config drive carrying only user-data is
+    /// legitimate and common.
+    #[test]
+    fn a_missing_document_is_absence_not_an_error() {
+        let s = Scratch::new("absent");
+        assert!(read_optional(&s.0.join("nothing")).expect("ok").is_none());
+    }
+
+    /// One scan answers both labels, and the caller's order is preserved
+    /// rather than readdir's.
+    #[test]
+    fn labels_are_answered_positionally_from_one_scan() {
+        let s = Scratch::new("labels");
+        s.write("cidata", b"");
+        let found = devices_for_labels_in(&s.0, &["config-2", "cidata"]);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].is_none(), "config-2 is not present");
+        assert_eq!(found[1].as_deref(), Some(s.0.join("cidata").as_path()));
+    }
+
     #[test]
     fn labels_are_the_documented_ones() {
         assert_eq!(Layout::OpenStack.label(), "config-2");

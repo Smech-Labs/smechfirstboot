@@ -300,8 +300,27 @@ fn run_commands(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    let failed = run_argv_list(&commands);
+
+    if failed > 0 {
+        eprintln!(
+            "<4>instance-setup: {failed} of {} seed command(s) failed; continuing",
+            commands.len()
+        );
+    }
+    // Success even with failures: the unit failing would be noise on a console
+    // that matters, and there is nothing for systemd to retry.
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Run each argv and return how many failed.
+///
+/// Split out of [`run_commands`] so the accounting is reachable from a test
+/// without a sink: the count only ever reaches a log line, so nothing else
+/// pins it.
+fn run_argv_list(commands: &[Vec<String>]) -> usize {
     let mut failed = 0;
-    for argv in &commands {
+    for argv in commands {
         let Some((program, rest)) = argv.split_first() else {
             continue;
         };
@@ -319,16 +338,7 @@ fn run_commands(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         }
     }
-
-    if failed > 0 {
-        eprintln!(
-            "<4>instance-setup: {failed} of {} seed command(s) failed; continuing",
-            commands.len()
-        );
-    }
-    // Success even with failures: the unit failing would be noise on a console
-    // that matters, and there is nothing for systemd to retry.
-    Ok(ExitCode::SUCCESS)
+    failed
 }
 
 /// Write the probe credential and report where it went.
@@ -348,4 +358,142 @@ fn ordering_probe(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
          systemd-tmpfiles-setup.service has run"
     );
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Scratch;
+
+    fn args_at(root: &Path) -> Args {
+        Args {
+            mode: Mode::Run,
+            root: root.to_path_buf(),
+            seed: args::SeedSource::default(),
+            no_network: false,
+            seed_timeout: None,
+        }
+    }
+
+    /// Every element came from an unauthenticated seed, so the list is run as
+    /// argv and a failure is counted rather than propagated. PLAN.md 9.
+    #[test]
+    fn a_failing_command_is_counted_and_the_rest_still_run() {
+        assert_eq!(run_argv_list(&[]), 0);
+        assert_eq!(run_argv_list(&[vec!["/bin/true".into()]]), 0);
+        assert_eq!(run_argv_list(&[vec!["/bin/false".into()]]), 1);
+
+        let mixed = [
+            vec!["/bin/true".to_string()],
+            vec!["/bin/false".to_string()],
+            vec!["/bin/true".to_string()],
+        ];
+        assert_eq!(run_argv_list(&mixed), 1);
+    }
+
+    /// A program that is not there is the same class of failure as one that
+    /// exits non-zero: counted, logged, and not fatal.
+    #[test]
+    fn a_command_that_cannot_start_is_counted_too() {
+        let missing = [vec!["/nonexistent/instance-setup-test".to_string()]];
+        assert_eq!(run_argv_list(&missing), 1);
+    }
+
+    /// An empty argv has no program to run and must not panic on split_first.
+    #[test]
+    fn an_empty_argv_is_skipped() {
+        assert_eq!(run_argv_list(&[Vec::new()]), 0);
+        assert_eq!(run_argv_list(&[Vec::new(), vec!["/bin/false".into()]]), 1);
+    }
+
+    /// No commands is success with nothing spawned, not an error: a seed that
+    /// asked for none is the common case.
+    #[test]
+    fn run_commands_with_no_commands_is_success() {
+        let s = Scratch::new("nocmds");
+        let code = run_commands(&args_at(s.dir())).expect("run");
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+    }
+
+    /// Commands round-trip through the sink, and a failing one still leaves
+    /// the unit successful: a failed unit is console noise and there is
+    /// nothing for systemd to retry.
+    #[test]
+    fn run_commands_reads_the_sink_and_survives_a_failure() {
+        let s = Scratch::new("cmds");
+        let sink = sink::Sink::new(s.dir());
+        sink.apply(&[
+            map::Output::Command(vec!["/bin/false".into()]),
+            map::Output::Command(vec!["/bin/true".into()]),
+        ])
+        .expect("apply");
+
+        let code = run_commands(&args_at(s.dir())).expect("run");
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+    }
+
+    /// The probe writes a real credential. Without it the mode reports success
+    /// having done nothing, which is the failure it exists to detect.
+    #[test]
+    fn the_ordering_probe_writes_its_credential() {
+        let s = Scratch::new("probe");
+        ordering_probe(&args_at(s.dir())).expect("probe");
+
+        let body =
+            std::fs::read_to_string(sink::Sink::new(s.dir()).credential_path(PROBE_CREDENTIAL))
+                .expect("read");
+        assert!(body.contains(PROBE_MARKER), "{body}");
+        assert!(body.starts_with("f "), "{body}");
+    }
+
+    /// --user-data-file must be honoured before the label search. It was
+    /// parsed, documented in --help and never read, so it fell through to
+    /// searching and reported "no seed found": a message describing a real
+    /// condition, with no hint the flag was ignored.
+    #[test]
+    fn an_explicit_user_data_file_wins_over_searching() {
+        let s = Scratch::new("udfile");
+        s.write("ud", b"#cloud-config\nhostname: from-file\n");
+
+        let mut a = args_at(s.dir());
+        a.seed.user_data_file = Some(s.path("ud"));
+        a.seed_timeout = Some(Duration::ZERO);
+
+        let (seed, held) = acquire_seed(&a).expect("acquire").expect("some seed");
+        assert!(held.is_none(), "a plain file is not mounted");
+        assert_eq!(
+            seed.user_data.as_deref(),
+            Some(&b"#cloud-config\nhostname: from-file\n"[..])
+        );
+    }
+
+    /// The same for a named tree, which is the image-build and debugging path.
+    #[test]
+    fn an_explicit_config_drive_directory_wins_over_searching() {
+        let s = Scratch::new("cdrive");
+        s.write("drive/openstack/latest/user_data", b"#cloud-config\n");
+
+        let mut a = args_at(s.dir());
+        a.seed.config_drive = Some(s.path("drive"));
+        a.seed_timeout = Some(Duration::ZERO);
+
+        let (seed, held) = acquire_seed(&a).expect("acquire").expect("some seed");
+        assert!(held.is_none(), "an unpacked tree is not mounted");
+        assert_eq!(seed.layout, Layout::OpenStack);
+    }
+
+    /// A named tree that carries none of the documents is not a seed, and that
+    /// is an error here rather than a silent fall-through to the label search:
+    /// the operator named it, so they meant it.
+    #[test]
+    fn an_explicit_config_drive_that_is_not_a_seed_is_an_error() {
+        let s = Scratch::new("notseed");
+        s.write("drive/unrelated", b"x");
+
+        let mut a = args_at(s.dir());
+        a.seed.config_drive = Some(s.path("drive"));
+        a.seed_timeout = Some(Duration::ZERO);
+
+        assert!(acquire_seed(&a).is_err());
+    }
 }
