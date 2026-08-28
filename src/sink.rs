@@ -127,9 +127,7 @@ impl Sink {
     /// the kernel as argv and never through a shell, and a file of argv arrays
     /// is the shape that makes that impossible to get wrong later.
     fn write_commands(&self, commands: &[Vec<String>]) -> io::Result<PathBuf> {
-        let body = serde_json::to_string_pretty(commands)
-            .map_err(io::Error::other)?
-            + "\n";
+        let body = serde_json::to_string_pretty(commands).map_err(io::Error::other)? + "\n";
         let dir = self
             .command_file
             .parent()
@@ -223,7 +221,8 @@ mod tests {
             "hostname".to_string(),
             "a b; rm -rf /".to_string(),
         ]];
-        sink.apply(&[Output::Command(cmds[0].clone())]).expect("apply");
+        sink.apply(&[Output::Command(cmds[0].clone())])
+            .expect("apply");
         // Whitespace and metacharacters survive as one argv element, which is
         // the whole reason this is JSON and not a shell script.
         assert_eq!(sink.read_commands().expect("read"), cmds);
@@ -255,7 +254,9 @@ mod tests {
     fn writes_under_the_root_it_was_given() {
         let s = Scratch::new("root");
         let sink = Sink::new(&s.0);
-        let p = sink.write_credential("tmpfiles.extra", b"x").expect("write");
+        let p = sink
+            .write_credential("tmpfiles.extra", b"x")
+            .expect("write");
         assert_eq!(p, s.0.join("run/credstore/tmpfiles.extra"));
         assert_eq!(std::fs::read(&p).expect("read"), b"x");
     }
@@ -266,7 +267,9 @@ mod tests {
     fn store_and_credential_modes_are_explicit() {
         let s = Scratch::new("modes");
         let sink = Sink::new(&s.0);
-        let p = sink.write_credential("userdb.user.alice", b"{}").expect("write");
+        let p = sink
+            .write_credential("userdb.user.alice", b"{}")
+            .expect("write");
         assert_eq!(mode_of(&p), CREDENTIAL_MODE);
         assert_eq!(mode_of(&s.0.join("run/credstore")), CREDSTORE_DIR_MODE);
     }
@@ -275,8 +278,11 @@ mod tests {
     fn rewriting_a_credential_replaces_it() {
         let s = Scratch::new("rewrite");
         let sink = Sink::new(&s.0);
-        sink.write_credential("system.hostname", b"old").expect("first");
-        let p = sink.write_credential("system.hostname", b"new").expect("second");
+        sink.write_credential("system.hostname", b"old")
+            .expect("first");
+        let p = sink
+            .write_credential("system.hostname", b"new")
+            .expect("second");
         assert_eq!(std::fs::read(&p).expect("read"), b"new");
         assert_eq!(mode_of(&p), CREDENTIAL_MODE);
     }
@@ -318,7 +324,9 @@ mod tests {
     fn the_store_is_created_on_demand() {
         let s = Scratch::new("mkdir");
         assert!(!s.0.join("run/credstore").exists());
-        Sink::new(&s.0).write_credential("x.y", b"1").expect("write");
+        Sink::new(&s.0)
+            .write_credential("x.y", b"1")
+            .expect("write");
         assert!(s.0.join("run/credstore").is_dir());
     }
 }

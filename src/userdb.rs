@@ -193,7 +193,9 @@ mod tests {
         let mut u = user("op");
         u.ssh_authorized_keys = vec!["ssh-ed25519 AAAA".into()];
         let v = parse(&user_record(&u, 1000, 1000, &[]));
-        let keys = v["privileged"]["sshAuthorizedKeys"].as_array().expect("must be an array");
+        let keys = v["privileged"]["sshAuthorizedKeys"]
+            .as_array()
+            .expect("must be an array");
         assert_eq!(keys[0], "ssh-ed25519 AAAA");
     }
 
@@ -203,7 +205,12 @@ mod tests {
     fn top_level_keys_are_merged_in() {
         let mut u = user("op");
         u.ssh_authorized_keys = vec!["ssh-ed25519 OWN".into()];
-        let v = parse(&user_record(&u, 1000, 1000, &["ssh-ed25519 TOP".to_string()]));
+        let v = parse(&user_record(
+            &u,
+            1000,
+            1000,
+            &["ssh-ed25519 TOP".to_string()],
+        ));
         let keys = v["privileged"]["sshAuthorizedKeys"]
             .as_array()
             .expect("array");
@@ -215,7 +222,13 @@ mod tests {
     #[test]
     fn no_keys_means_no_field_at_all() {
         let v = parse(&user_record(&user("op"), 1000, 1000, &[]));
-        assert!(v["privileged"].as_object().expect("obj").get("sshAuthorizedKeys").is_none());
+        assert!(
+            v["privileged"]
+                .as_object()
+                .expect("obj")
+                .get("sshAuthorizedKeys")
+                .is_none()
+        );
     }
 
     #[test]
@@ -235,7 +248,10 @@ mod tests {
     fn a_system_account_says_so() {
         let mut u = user("svc");
         u.system = true;
-        assert_eq!(parse(&user_record(&u, 1000, 1000, &[]))["disposition"], "system");
+        assert_eq!(
+            parse(&user_record(&u, 1000, 1000, &[]))["disposition"],
+            "system"
+        );
     }
 
     #[test]
@@ -286,6 +302,16 @@ mod tests {
     #[test]
     fn records_end_with_a_newline() {
         assert!(user_record(&user("op"), 1000, 1000, &[]).ends_with('\n'));
-        assert!(group_record(&Group { name: "g".into(), gid: None, members: vec![] }, 1500).ends_with('\n'));
+        assert!(
+            group_record(
+                &Group {
+                    name: "g".into(),
+                    gid: None,
+                    members: vec![]
+                },
+                1500
+            )
+            .ends_with('\n')
+        );
     }
 }

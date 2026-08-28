@@ -183,8 +183,14 @@ fn dump_reads_an_openstack_tree() {
     let (ok, out) = dump(s.path());
     assert!(ok, "--dump failed: {out}");
     assert!(out.contains("layout: config-2"), "{out}");
-    assert!(out.contains(&format!("meta-data: {} bytes", OS_META.len())), "{out}");
-    assert!(out.contains(&format!("user-data: {} bytes", OS_USER.len())), "{out}");
+    assert!(
+        out.contains(&format!("meta-data: {} bytes", OS_META.len())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("user-data: {} bytes", OS_USER.len())),
+        "{out}"
+    );
 }
 
 #[test]
@@ -194,9 +200,18 @@ fn dump_reads_a_nocloud_tree() {
     let (ok, out) = dump(s.path());
     assert!(ok, "--dump failed: {out}");
     assert!(out.contains("layout: cidata"), "{out}");
-    assert!(out.contains(&format!("network-config: {} bytes", NC_NET.len())), "{out}");
-    assert!(out.contains(&format!("user-data: {} bytes", NC_USER.len())), "{out}");
-    assert!(out.contains(&format!("meta-data: {} bytes", NC_META.len())), "{out}");
+    assert!(
+        out.contains(&format!("network-config: {} bytes", NC_NET.len())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("user-data: {} bytes", NC_USER.len())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("meta-data: {} bytes", NC_META.len())),
+        "{out}"
+    );
 }
 
 #[test]
@@ -204,7 +219,10 @@ fn dump_rejects_a_tree_that_is_not_a_seed() {
     let s = Scratch::new("not-a-seed");
     std::fs::write(s.path().join("readme.txt"), b"nothing to see").expect("write");
     let (ok, _) = dump(s.path());
-    assert!(!ok, "a directory with no seed documents must not dump clean");
+    assert!(
+        !ok,
+        "a directory with no seed documents must not dump clean"
+    );
 }
 
 #[test]

@@ -24,8 +24,8 @@ mod userdb;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use args::{Args, Mode};
 use datasource::{Layout, Seed};
@@ -256,8 +256,8 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
 
     // Bytes off an unauthenticated medium are not necessarily UTF-8.
-    let text = String::from_utf8(user_data)
-        .map_err(|_| "user-data is not valid UTF-8".to_string())?;
+    let text =
+        String::from_utf8(user_data).map_err(|_| "user-data is not valid UTF-8".to_string())?;
 
     if text.starts_with("#!") {
         // M5 gives shell-script user-data a generated oneshot to run in.

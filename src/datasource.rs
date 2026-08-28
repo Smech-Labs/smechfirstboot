@@ -134,10 +134,7 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(v) => Ok(Some(v)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io::Error::new(
-            e.kind(),
-            format!("{}: {e}", path.display()),
-        )),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
     }
 }
 
@@ -154,7 +151,11 @@ pub fn device_for_label(label: &str) -> Option<PathBuf> {
 fn device_for_label_in(dir: &Path, label: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().eq_ignore_ascii_case(label) {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(label)
+        {
             return Some(entry.path());
         }
     }
@@ -243,7 +244,10 @@ mod tests {
 
     #[test]
     fn a_missing_root_is_not_a_seed() {
-        assert_eq!(Seed::detect(Path::new("/nonexistent/seed")).expect("read"), None);
+        assert_eq!(
+            Seed::detect(Path::new("/nonexistent/seed")).expect("read"),
+            None
+        );
     }
 
     /// Asking for one layout must not pick up the other's documents.
@@ -300,6 +304,9 @@ mod tests {
 
     #[test]
     fn label_lookup_without_the_directory_is_none() {
-        assert_eq!(device_for_label_in(Path::new("/nonexistent"), "config-2"), None);
+        assert_eq!(
+            device_for_label_in(Path::new("/nonexistent"), "config-2"),
+            None
+        );
     }
 }

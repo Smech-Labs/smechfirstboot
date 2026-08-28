@@ -52,7 +52,9 @@ impl Invalid {
             Invalid::NoSource => "exactly one of url or path is required, neither was given".into(),
             Invalid::BothSources => "url and path are mutually exclusive".into(),
             Invalid::UrlWithoutAnchor => "url requires tuf_root".into(),
-            Invalid::AnchorWithoutUrl => "tuf_root is meaningless with path; no anchor is involved".into(),
+            Invalid::AnchorWithoutUrl => {
+                "tuf_root is meaningless with path; no anchor is involved".into()
+            }
             Invalid::Duplicate => "a repository of this name is already configured; \
                  drop-in filenames are lowercased, so two names differing only \
                  in case land on the same file"
@@ -249,8 +251,14 @@ mod tests {
         };
         let t = render(&r, Some("/etc/pkg/common.root.json"));
         assert!(t.contains("name = \"Common\"\n"), "{t}");
-        assert!(t.contains("url = \"http://repo.example:8082/Common\"\n"), "{t}");
-        assert!(t.contains("tuf_root = \"/etc/pkg/common.root.json\"\n"), "{t}");
+        assert!(
+            t.contains("url = \"http://repo.example:8082/Common\"\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("tuf_root = \"/etc/pkg/common.root.json\"\n"),
+            "{t}"
+        );
         assert!(t.contains("priority = 20\n"), "{t}");
         assert!(t.contains("enabled = true\n"), "{t}");
         assert!(t.contains("consumes = [\"Base\"]\n"), "{t}");
@@ -300,7 +308,11 @@ mod tests {
         };
         let t = render(&r, Some("/etc/pkg/evil.root.json"));
         assert!(!t.contains("\nevil = true"), "{t}");
-        assert_eq!(t.lines().filter(|l| l.starts_with("url =")).count(), 1, "{t}");
+        assert_eq!(
+            t.lines().filter(|l| l.starts_with("url =")).count(),
+            1,
+            "{t}"
+        );
     }
 
     #[test]

@@ -186,13 +186,11 @@ impl CloudConfig {
                 }
                 // `fqdn` is the conventional spelling in much cloud tooling and
                 // means the same thing here. First one wins.
-                "hostname" | "fqdn" => match value.as_str() {
-                    Some(h) if !h.is_empty() => {
-                        if cfg.hostname.is_none() {
-                            cfg.hostname = Some(h.to_string());
-                        }
+                "hostname" | "fqdn" => match non_empty(value) {
+                    Some(h) => {
+                        cfg.hostname.get_or_insert(h);
                     }
-                    _ => cfg.warnings.push(format!("{key}: not a non-empty string")),
+                    None => cfg.warnings.push(format!("{key}: not a non-empty string")),
                 },
                 k if KNOWN_KEYS.contains(&k) => {
                     cfg.warnings
@@ -280,8 +278,8 @@ impl CloudConfig {
                 // equivalent. Accepted silently rather than warned about: they
                 // are valid cloud-config, and warning per user per key would
                 // bury the warnings that matter.
-                "no-create-home" | "no-user-group" | "no-log-init" | "inactive"
-                | "expiredate" | "ssh-import-id" | "selinux-user" => {}
+                "no-create-home" | "no-user-group" | "no-log-init" | "inactive" | "expiredate"
+                | "ssh-import-id" | "selinux-user" => {}
                 _ => return Err(format!("unknown key {key:?}")),
             }
         }
@@ -334,9 +332,7 @@ impl CloudConfig {
                 // ends up in the file, so honouring the entry while dropping
                 // the key would write something the seed did not ask for --
                 // which is worse than not writing it at all.
-                "encoding" | "append" | "defer" => {
-                    return Err(format!("{key} is not implemented"))
-                }
+                "encoding" | "append" | "defer" => return Err(format!("{key} is not implemented")),
                 _ => return Err(format!("unknown key {key:?}")),
             }
         }
@@ -360,7 +356,10 @@ impl CloudConfig {
         // directive of its own: an arbitrary file, mode and owner of the
         // seed's choosing, created by systemd-tmpfiles as root. Escaping the
         // *contents* (map.rs) is not enough on its own.
-        if w.path.chars().any(|c| c.is_ascii_whitespace() || c.is_control()) {
+        if w.path
+            .chars()
+            .any(|c| c.is_ascii_whitespace() || c.is_control())
+        {
             return Err(format!(
                 "path {:?} contains whitespace or a control character",
                 w.path
@@ -460,8 +459,9 @@ impl CloudConfig {
         for (i, item) in items.iter().enumerate() {
             if let Some(name) = item.as_str() {
                 if !valid_account_name(name) {
-                    self.warnings
-                        .push(format!("groups[{i}]: {name:?} is not a usable group name, skipped"));
+                    self.warnings.push(format!(
+                        "groups[{i}]: {name:?} is not a usable group name, skipped"
+                    ));
                     continue;
                 }
                 self.groups.push(Group {
@@ -598,8 +598,14 @@ mod tests {
 
     #[test]
     fn parses_hostname() {
-        assert_eq!(parse("hostname: web-01\n").hostname.as_deref(), Some("web-01"));
-        assert_eq!(parse("fqdn: web-01.example\n").hostname.as_deref(), Some("web-01.example"));
+        assert_eq!(
+            parse("hostname: web-01\n").hostname.as_deref(),
+            Some("web-01")
+        );
+        assert_eq!(
+            parse("fqdn: web-01.example\n").hostname.as_deref(),
+            Some("web-01.example")
+        );
     }
 
     #[test]
@@ -622,7 +628,11 @@ mod tests {
     #[test]
     fn a_known_but_unimplemented_keyword_says_so() {
         let c = parse("packages:\n  - vim\n");
-        assert!(c.warnings[0].contains("not implemented yet"), "{:?}", c.warnings);
+        assert!(
+            c.warnings[0].contains("not implemented yet"),
+            "{:?}",
+            c.warnings
+        );
     }
 
     #[test]
@@ -726,7 +736,11 @@ users:
     fn extra_documents_are_reported() {
         let c = parse("hostname: a\n---\nhostname: b\n");
         assert_eq!(c.hostname.as_deref(), Some("a"));
-        assert!(c.warnings[0].contains("extra YAML documents"), "{:?}", c.warnings);
+        assert!(
+            c.warnings[0].contains("extra YAML documents"),
+            "{:?}",
+            c.warnings
+        );
     }
 
     /// The parser consumes attacker-controlled bytes as root. It may reject
@@ -803,7 +817,9 @@ users:
             .expect("parse");
             assert!(cfg.write_files.is_empty(), "{owner:?} was accepted");
             assert!(
-                cfg.warnings.iter().any(|w| w.contains("user or user:group")),
+                cfg.warnings
+                    .iter()
+                    .any(|w| w.contains("user or user:group")),
                 "{owner:?}: {:?}",
                 cfg.warnings
             );
@@ -813,7 +829,12 @@ users:
     /// Digits are not a mode. tmpfiles drops the whole line over `0999`.
     #[test]
     fn permissions_must_be_octal() {
-        for (mode, ok) in [("0644", true), ("644", true), ("0999", false), ("06444", false)] {
+        for (mode, ok) in [
+            ("0644", true),
+            ("644", true),
+            ("0999", false),
+            ("06444", false),
+        ] {
             let cfg = CloudConfig::parse(&format!(
                 "write_files:\n  - path: /etc/a\n    content: hi\n    permissions: \"{mode}\"\n"
             ))
@@ -865,7 +886,11 @@ users:
     fn a_bad_group_member_is_dropped() {
         let cfg = CloudConfig::parse("groups:\n  - devs: [alice, \"../evil\"]\n").expect("parse");
         assert_eq!(cfg.groups[0].members, vec!["alice".to_string()]);
-        assert!(cfg.warnings.iter().any(|w| w.contains("member")), "{:?}", cfg.warnings);
+        assert!(
+            cfg.warnings.iter().any(|w| w.contains("member")),
+            "{:?}",
+            cfg.warnings
+        );
     }
 
     #[test]

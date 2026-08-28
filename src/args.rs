@@ -206,11 +206,15 @@ mod tests {
     #[test]
     fn config_drive_accepts_both_spellings() {
         assert_eq!(
-            parse(&["--openstack-config-drive=/dev/sr0"]).seed.config_drive,
+            parse(&["--openstack-config-drive=/dev/sr0"])
+                .seed
+                .config_drive,
             Some(PathBuf::from("/dev/sr0"))
         );
         assert_eq!(
-            parse(&["--openstack-config-drive", "/dev/sr0"]).seed.config_drive,
+            parse(&["--openstack-config-drive", "/dev/sr0"])
+                .seed
+                .config_drive,
             Some(PathBuf::from("/dev/sr0"))
         );
     }
@@ -230,8 +234,14 @@ mod tests {
             "--openstack-metadata-file",
             "/seed/meta_data.json",
         ]);
-        assert_eq!(a.seed.user_data_file, Some(PathBuf::from("/seed/user-data")));
-        assert_eq!(a.seed.metadata_file, Some(PathBuf::from("/seed/meta_data.json")));
+        assert_eq!(
+            a.seed.user_data_file,
+            Some(PathBuf::from("/seed/user-data"))
+        );
+        assert_eq!(
+            a.seed.metadata_file,
+            Some(PathBuf::from("/seed/meta_data.json"))
+        );
     }
 
     #[test]
