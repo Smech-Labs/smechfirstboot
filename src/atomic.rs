@@ -27,9 +27,9 @@ use rustix::fs::{Mode, OFlags};
 /// Write `contents` to `path` atomically. `path`'s parent directory must already
 /// exist (callers `mkdir -p` it first, as they did for the plain write).
 pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"))?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
+    })?;
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
@@ -68,7 +68,7 @@ fn fsync_dir(dir: &Path) -> io::Result<()> {
 /// Process-unique suffix for the staging name. No RNG (that is what pulled in
 /// fastrand/getrandom via tempfile); the target path is content-keyed, so this
 /// only guards against concurrent runs and crash leftovers.
-fn uniq() -> String {
+pub(crate) fn uniq() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()

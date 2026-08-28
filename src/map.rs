@@ -116,9 +116,8 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
     // silently dropping a key an operator supplied would be the worst kind of
     // quiet failure -- so say so.
     if !cfg.ssh_authorized_keys.is_empty() && cfg.users.is_empty() {
-        m.warnings.push(
-            "ssh_authorized_keys: no users to attach them to, skipped".into(),
-        );
+        m.warnings
+            .push("ssh_authorized_keys: no users to attach them to, skipped".into());
     }
 
     for (i, user) in cfg.users.iter().enumerate() {
@@ -133,7 +132,11 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
         // -- which is what useradd does and what makes `memberOf` meaningful.
         let (gid, own_group) = match user.gid {
             Some(gid) => (gid, false),
-            None => match user.primary_group.as_deref().and_then(|g| group_gids.get(g)) {
+            None => match user
+                .primary_group
+                .as_deref()
+                .and_then(|g| group_gids.get(g))
+            {
                 Some(&gid) => (gid, false),
                 None => {
                     alloc.reserve(uid);
@@ -156,7 +159,11 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
             });
         }
 
-        let extra = if i == 0 { &cfg.ssh_authorized_keys[..] } else { &[][..] };
+        let extra = if i == 0 {
+            &cfg.ssh_authorized_keys[..]
+        } else {
+            &[][..]
+        };
         m.outputs.push(Output::Credential {
             name: userdb::user_credential(&user.name),
             value: userdb::user_record(user, uid, gid, extra),
@@ -382,14 +389,8 @@ fn check_sudoers(body: &str) -> SudoersCheck {
 
     use rustix::fs::{Mode, OFlags};
 
-    let tmp = std::env::temp_dir().join(format!(
-        "instance-setup-sudoers-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
+    let tmp =
+        std::env::temp_dir().join(format!("instance-setup-sudoers-{}", crate::atomic::uniq()));
     let Ok(fd) = rustix::fs::open(
         &tmp,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -405,7 +406,12 @@ fn check_sudoers(body: &str) -> SudoersCheck {
         return SudoersCheck::Unchecked("cannot stage a file to check".into());
     }
 
-    let result = match std::process::Command::new("visudo").arg("-c").arg("-f").arg(&tmp).output() {
+    let result = match std::process::Command::new("visudo")
+        .arg("-c")
+        .arg("-f")
+        .arg(&tmp)
+        .output()
+    {
         Err(e) => SudoersCheck::Unchecked(format!("visudo: {e}")),
         Ok(out) if out.status.success() => SudoersCheck::Valid,
         Ok(out) => {
@@ -472,8 +478,17 @@ fn tmpfiles_file_line_owned(
     // whitespace or a newline in one, and this is the same check at the point
     // the line is actually rendered: a second keyword mapping to a path built
     // from seed text should not be able to reintroduce the injection.
-    for (what, field) in [("path", path), ("mode", mode), ("user", user), ("group", group)] {
-        if field.is_empty() || field.chars().any(|c| c.is_ascii_whitespace() || c.is_control()) {
+    for (what, field) in [
+        ("path", path),
+        ("mode", mode),
+        ("user", user),
+        ("group", group),
+    ] {
+        if field.is_empty()
+            || field
+                .chars()
+                .any(|c| c.is_ascii_whitespace() || c.is_control())
+        {
             return Err(format!("{what} {field:?} is not a single tmpfiles field"));
         }
     }
@@ -516,7 +531,10 @@ mod tests {
     fn map_str(s: &str) -> Mapped {
         // A root with no /etc/passwd: allocation starts clean at 1000, which
         // is the locked-root image this exists for.
-        map(&CloudConfig::parse(s).expect("parse"), Path::new("/nonexistent"))
+        map(
+            &CloudConfig::parse(s).expect("parse"),
+            Path::new("/nonexistent"),
+        )
     }
 
     fn credentials(m: &Mapped) -> Vec<(&str, &str)> {
@@ -560,7 +578,11 @@ mod tests {
         assert!(names.contains(&"userdb.user.op"), "{names:?}");
         assert!(names.contains(&"userdb.group.op"), "{names:?}");
 
-        let user = creds.iter().find(|c| c.0 == "userdb.user.op").expect("user").1;
+        let user = creds
+            .iter()
+            .find(|c| c.0 == "userdb.user.op")
+            .expect("user")
+            .1;
         assert!(user.contains("\"userName\": \"op\""), "{user}");
         // userdbctl rejects a record with no uid, and one rejection fails the
         // whole load. Allocation starts at 1000 on a clean image.
@@ -585,8 +607,16 @@ mod tests {
     fn a_named_primary_group_supplies_the_gid() {
         let m = map_str("groups:\n  - devs\nusers:\n  - name: op\n    primary-group: devs\n");
         let creds = credentials(&m);
-        let devs = creds.iter().find(|c| c.0 == "userdb.group.devs").expect("devs").1;
-        let op = creds.iter().find(|c| c.0 == "userdb.user.op").expect("op").1;
+        let devs = creds
+            .iter()
+            .find(|c| c.0 == "userdb.group.devs")
+            .expect("devs")
+            .1;
+        let op = creds
+            .iter()
+            .find(|c| c.0 == "userdb.user.op")
+            .expect("op")
+            .1;
         let gid: u32 = serde_json::from_str::<serde_json::Value>(devs).expect("json")["gid"]
             .as_u64()
             .expect("gid") as u32;
@@ -614,11 +644,23 @@ mod tests {
         );
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 1, "{t:?}");
-        assert!(t[0].starts_with("f+ /etc/gdm/custom.conf 0644 root root - "), "{}", t[0]);
+        assert!(
+            t[0].starts_with("f+ /etc/gdm/custom.conf 0644 root root - "),
+            "{}",
+            t[0]
+        );
         // Newlines escaped, not literal: a raw newline ends the tmpfiles line
         // and the rest of the file becomes a second, malformed directive.
-        assert!(t[0].contains("[daemon]\\nAutomaticLogin=live-usb-user"), "{}", t[0]);
-        assert_eq!(t[0].matches('\n').count(), 1, "content leaked a real newline");
+        assert!(
+            t[0].contains("[daemon]\\nAutomaticLogin=live-usb-user"),
+            "{}",
+            t[0]
+        );
+        assert_eq!(
+            t[0].matches('\n').count(),
+            1,
+            "content leaked a real newline"
+        );
     }
 
     #[test]
@@ -635,7 +677,11 @@ mod tests {
         );
 
         let m = map_str("write_files:\n  - path: /a\n    content: hi\n    owner: alice:staff\n");
-        assert!(tmpfiles(&m)[0].contains(" alice staff - "), "{:?}", tmpfiles(&m));
+        assert!(
+            tmpfiles(&m)[0].contains(" alice staff - "),
+            "{:?}",
+            tmpfiles(&m)
+        );
     }
 
     #[test]
@@ -701,7 +747,11 @@ mod tests {
         let m = map_str("users:\n  - name: op\n    sudo: ALL=(ALL) NOPASSWD:ALL\n");
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 1);
-        assert!(t[0].starts_with("f+ /etc/sudoers.d/50-instance-setup-op 0440 root root - "), "{}", t[0]);
+        assert!(
+            t[0].starts_with("f+ /etc/sudoers.d/50-instance-setup-op 0440 root root - "),
+            "{}",
+            t[0]
+        );
         assert!(t[0].contains("op ALL=(ALL) NOPASSWD:ALL"), "{}", t[0]);
     }
 
@@ -724,12 +774,19 @@ mod tests {
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 1, "{:?}", m.warnings);
         let line = t[0];
-        assert_eq!(line.matches('\n').count(), 1, "must be a single line: {line}");
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "must be a single line: {line}"
+        );
         assert!(line.contains("\\n"), "newlines must be escaped: {line}");
     }
 
     fn have_visudo() -> bool {
-        std::process::Command::new("visudo").arg("-h").output().is_ok()
+        std::process::Command::new("visudo")
+            .arg("-h")
+            .output()
+            .is_ok()
     }
 
     /// PLAN.md 12 decision 1: raw sudoers lines, validated with visudo -c.
@@ -760,7 +817,11 @@ mod tests {
         }
         let m = map_str("users:\n  - name: op\n    sudo: ALL=(ALL) NOPASSWD:ALL\n");
         assert_eq!(tmpfiles(&m).len(), 1, "{:?}", m.warnings);
-        assert!(!m.warnings.iter().any(|w| w.contains("visudo")), "{:?}", m.warnings);
+        assert!(
+            !m.warnings.iter().any(|w| w.contains("visudo")),
+            "{:?}",
+            m.warnings
+        );
     }
 
     /// An image with no visudo warns and proceeds rather than refusing to
@@ -803,7 +864,9 @@ mod tests {
     }
 
     fn repo_seed(extra: &str) -> String {
-        format!("repos:\n  - name: Base\n    url: http://repo:8082/Base\n    tuf_root: '{{\"signed\":{{}}}}'\n{extra}")
+        format!(
+            "repos:\n  - name: Base\n    url: http://repo:8082/Base\n    tuf_root: '{{\"signed\":{{}}}}'\n{extra}"
+        )
     }
 
     /// The whole point: a seed becomes a drop-in and an anchor, at the paths
@@ -901,7 +964,11 @@ mod tests {
             "repos:\n  - name: ../../etc/cron.d/x\n    url: http://r/B\n    tuf_root: '{}'\n",
         );
         assert!(tmpfiles(&m).is_empty(), "{:?}", tmpfiles(&m));
-        assert!(m.warnings.iter().any(|w| w.contains("name must be")), "{:?}", m.warnings);
+        assert!(
+            m.warnings.iter().any(|w| w.contains("name must be")),
+            "{:?}",
+            m.warnings
+        );
     }
 
     /// Two drop-ins carrying the same name are refused by pkg, so the second
@@ -913,7 +980,11 @@ mod tests {
         ));
         let t = tmpfiles(&m);
         assert!(!t.iter().any(|l| l.contains("05-base.toml")), "{t:?}");
-        assert!(m.warnings.iter().any(|w| w.contains("already configured")), "{:?}", m.warnings);
+        assert!(
+            m.warnings.iter().any(|w| w.contains("already configured")),
+            "{:?}",
+            m.warnings
+        );
     }
 
     /// A local repository needs no anchor, and emitting one would be an error.
@@ -922,7 +993,11 @@ mod tests {
         let m = map_str("repos:\n  - name: Mirror\n    path: /srv/mirror\n    priority: 30\n");
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 1, "{t:?}");
-        assert!(t[0].starts_with("f+ /etc/pkg/repos.d/30-mirror.toml "), "{}", t[0]);
+        assert!(
+            t[0].starts_with("f+ /etc/pkg/repos.d/30-mirror.toml "),
+            "{}",
+            t[0]
+        );
         assert!(!t[0].contains("tuf_root"), "{}", t[0]);
     }
 
@@ -933,7 +1008,11 @@ mod tests {
         let m = map_str(&repo_seed(
             "  - name: Common\n    url: http://r/C\n    tuf_root: '{}'\n    gpgcheck: true\n",
         ));
-        assert!(m.warnings.iter().any(|w| w.contains("unknown key")), "{:?}", m.warnings);
+        assert!(
+            m.warnings.iter().any(|w| w.contains("unknown key")),
+            "{:?}",
+            m.warnings
+        );
         // Base still landed.
         assert!(tmpfiles(&m).iter().any(|l| l.contains("00-base.toml")));
     }
@@ -946,8 +1025,16 @@ mod tests {
         let m = map_str(&format!(
             "repos:\n  - name: Base\n    url: http://r/B\n    tuf_root: '{big}'\n"
         ));
-        assert!(!tmpfiles(&m).iter().any(|l| l.contains(".toml")), "{:?}", tmpfiles(&m));
-        assert!(m.warnings.iter().any(|w| w.contains("trust anchor")), "{:?}", m.warnings);
+        assert!(
+            !tmpfiles(&m).iter().any(|l| l.contains(".toml")),
+            "{:?}",
+            tmpfiles(&m)
+        );
+        assert!(
+            m.warnings.iter().any(|w| w.contains("trust anchor")),
+            "{:?}",
+            m.warnings
+        );
     }
 
     #[test]
@@ -963,7 +1050,11 @@ mod tests {
         let m = map_str("hostname: web-01\n");
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 1);
-        assert!(t[0].starts_with("f+ /etc/hostname 0644 root root - web-01"), "{}", t[0]);
+        assert!(
+            t[0].starts_with("f+ /etc/hostname 0644 root root - web-01"),
+            "{}",
+            t[0]
+        );
         let c = commands(&m);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0], &vec!["/usr/bin/hostnamectl", "hostname", "web-01"]);
@@ -1004,7 +1095,11 @@ mod tests {
     #[test]
     fn parser_warnings_are_carried_through() {
         let m = map_str("nonsense_key: 1\n");
-        assert!(m.warnings.iter().any(|w| w.contains("unknown keyword")), "{:?}", m.warnings);
+        assert!(
+            m.warnings.iter().any(|w| w.contains("unknown keyword")),
+            "{:?}",
+            m.warnings
+        );
     }
 
     /// The fields before the argument have no escaping of any kind, so the
@@ -1014,7 +1109,14 @@ mod tests {
     #[test]
     fn a_field_that_is_not_one_tmpfiles_field_is_refused() {
         assert!(tmpfiles_file_line("/etc/a b", "0644", "x").is_err());
-        assert!(tmpfiles_file_line("/etc/a\nf+ /etc/cron.d/x 0755 root root - evil", "0644", "x").is_err());
+        assert!(
+            tmpfiles_file_line(
+                "/etc/a\nf+ /etc/cron.d/x 0755 root root - evil",
+                "0644",
+                "x"
+            )
+            .is_err()
+        );
         assert!(tmpfiles_file_line_owned("/etc/a", "0644", "ro ot", "root", "x").is_err());
         assert!(tmpfiles_file_line_owned("/etc/a", "0644", "root", "", "x").is_err());
         assert!(tmpfiles_file_line("/etc/a", "0644", "x").is_ok());
@@ -1030,7 +1132,11 @@ mod tests {
         ));
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 2, "{t:?}");
-        assert!(m.warnings.iter().any(|w| w.contains("already configured")), "{:?}", m.warnings);
+        assert!(
+            m.warnings.iter().any(|w| w.contains("already configured")),
+            "{:?}",
+            m.warnings
+        );
     }
 
     /// Sharing a uid with an account the image already has is honoured and
@@ -1040,19 +1146,28 @@ mod tests {
     fn a_seed_id_the_image_already_uses_is_warned_about() {
         let s = Scratch::new("taken");
         std::fs::create_dir_all(s.0.join("etc")).expect("mkdir");
-        std::fs::write(s.0.join("etc/passwd"), "build:x:1000:1000::/home/build:/bin/sh\n")
-            .expect("write");
+        std::fs::write(
+            s.0.join("etc/passwd"),
+            "build:x:1000:1000::/home/build:/bin/sh\n",
+        )
+        .expect("write");
 
         let cfg = CloudConfig::parse("users:\n  - name: op\n    uid: 1000\n").expect("parse");
         let m = map(&cfg, &s.0);
         assert!(
-            m.warnings.iter().any(|w| w.contains("uid 1000") && w.contains("already in use")),
+            m.warnings
+                .iter()
+                .any(|w| w.contains("uid 1000") && w.contains("already in use")),
             "{:?}",
             m.warnings
         );
         // Honoured, not refused: the seed asked for that number by name.
         let creds = credentials(&m);
-        let op = creds.iter().find(|c| c.0 == "userdb.user.op").expect("op").1;
+        let op = creds
+            .iter()
+            .find(|c| c.0 == "userdb.user.op")
+            .expect("op")
+            .1;
         assert!(op.contains("\"uid\": 1000"), "{op}");
     }
 
