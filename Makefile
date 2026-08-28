@@ -193,7 +193,7 @@ help:
 	@echo "  build          cargo build --release --locked"
 	@echo "  test           cargo test --locked"
 	@echo "  clippy         lint, warnings as errors"
-	@echo "  install        DESTDIR/PREFIX install: binary, units, sshd drop-in, man"
+	@echo "  install        DESTDIR/PREFIX install: binary, units, man pages, docs"
 	@echo "  man            regenerate man pages from markdown (maintainer only)"
 	@echo "  man-check      fail if the committed roff is stale"
 	@echo "  man-read       page through each rendered page"
