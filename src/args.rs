@@ -103,9 +103,6 @@ pub struct Args {
     pub mode: Mode,
     /// Prefix for every path the sink writes. `/` in production.
     pub root: PathBuf,
-    /// True when `--root` named it, so tests and offline mode can tell a
-    /// deliberate staging tree from the default.
-    pub root_explicit: bool,
     pub seed: SeedSource,
     /// `--no-network`. Nothing reads it yet: every datasource is local, so
     /// the restriction it asks for already holds. Kept rather than rejected
@@ -164,7 +161,6 @@ impl Args {
 
         Ok(Args {
             mode,
-            root_explicit: root.is_some(),
             root: root.unwrap_or_else(|| PathBuf::from("/")),
             seed,
             no_network,
@@ -186,7 +182,6 @@ mod tests {
         let a = parse(&[]);
         assert_eq!(a.mode, Mode::Run);
         assert_eq!(a.root, PathBuf::from("/"));
-        assert!(!a.root_explicit);
         assert!(!a.no_network);
         assert_eq!(a.seed, SeedSource::default());
     }
@@ -198,10 +193,11 @@ mod tests {
     }
 
     #[test]
-    fn root_is_recorded_as_explicit() {
-        let a = parse(&["--root", "/tmp/stage"]);
-        assert_eq!(a.root, PathBuf::from("/tmp/stage"));
-        assert!(a.root_explicit);
+    fn root_is_recorded() {
+        assert_eq!(
+            parse(&["--root", "/tmp/stage"]).root,
+            PathBuf::from("/tmp/stage")
+        );
     }
 
     /// Both spellings must work. The separate-value form is the one an
