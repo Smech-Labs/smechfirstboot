@@ -402,10 +402,7 @@ impl CloudConfig {
         // directive of its own: an arbitrary file, mode and owner of the
         // seed's choosing, created by systemd-tmpfiles as root. Escaping the
         // *contents* (map.rs) is not enough on its own.
-        if w.path
-            .chars()
-            .any(|c| c.is_ascii_whitespace() || c.is_control())
-        {
+        if !crate::map::is_single_tmpfiles_field(&w.path) {
             return Err(format!(
                 "path {:?} contains whitespace or a control character",
                 w.path

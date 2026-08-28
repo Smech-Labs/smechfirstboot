@@ -476,11 +476,7 @@ fn tmpfiles_file_line_owned(
         ("user", user),
         ("group", group),
     ] {
-        if field.is_empty()
-            || field
-                .chars()
-                .any(|c| c.is_ascii_whitespace() || c.is_control())
-        {
+        if !is_single_tmpfiles_field(field) {
             return Err(format!("{what} {field:?} is not a single tmpfiles field"));
         }
     }
@@ -493,6 +489,16 @@ fn tmpfiles_file_line_owned(
         ));
     }
     Ok(format!("f+ {path} {mode} {user} {group} - {escaped}\n"))
+}
+
+/// Whether `s` can stand as one whitespace-separated field of a tmpfiles
+/// line. Fields have no escaping at all: a space shifts every later field
+/// along by one, and a newline ends the line outright and leaves the rest
+/// standing as a directive of its own. The parser refuses seed text that
+/// would break this and [`tmpfiles_file_line_owned`] refuses it again at the
+/// point the line is rendered, so both call one rule rather than two copies.
+pub fn is_single_tmpfiles_field(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| c.is_ascii_whitespace() || c.is_control())
 }
 
 /// Escape file contents for a `tmpfiles.d` argument field.
