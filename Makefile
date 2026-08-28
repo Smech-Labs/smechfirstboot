@@ -33,7 +33,7 @@ TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
 MANPAGES := man/instance-setup.8 man/cloud-config.5
 
-.PHONY: all build test clippy clean install man man-check man-read \
+.PHONY: all build test clippy clean install install-aux man man-check man-read \
         version version-check bump tag dist distcheck help
 
 all: build
@@ -99,14 +99,34 @@ man-read:
 
 # --- install ----------------------------------------------------------------
 #
-# Units and man pages are installed only once they exist, so this target stays
-# usable while the tree is still being built out.
+# Two targets, split on what they depend on rather than on what they install.
+#
+# `install` is the complete local install, and depends on `build`.
+#
+# `install-aux` is everything that is not the compiled binary -- units, man
+# pages, rule files, README -- and depends on NOTHING. That is the whole point:
+# it is reachable from the packaging sandbox, where there is no cargo. The
+# recipe stages the binary with the rustcrate probe and then calls
+#
+#     make -C /build install-aux DESTDIR="$DESTDIR"
+#
+# which is the identical line in all four sibling recipes. /build is the source
+# root; -C is needed because post_install's cwd is the crate root under
+# `[build] subdir`, not the source root.
+#
+# Before this split each recipe hand-copied the install list into post_install
+# shell, and the four copies drifted: ca-trust's omitted the man page, so the
+# package shipped with no ca-trust(8) at all.
+#
+# The license file is deliberately not in install-aux. The build stages it into
+# /usr/share/pkg-licenses/<name>/ itself, and a second copy under /usr/share/doc
+# is 35 KiB of duplicated GPL text.
 
-install: build
+install: build install-aux
 	$(INSTALL) -D -m 0755 target/release/$(NAME) $(DESTDIR)$(BINDIR)/$(NAME)
 	$(INSTALL) -D -m 0644 COPYING $(DESTDIR)$(DOCDIR)/COPYING
-	@test -f README.md && \
-		$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md || true
+
+install-aux:
 	@for f in systemd/*.service; do \
 		test -e "$$f" || continue; \
 		$(INSTALL) -D -m 0644 "$$f" $(DESTDIR)$(UNITDIR)/$${f#systemd/} || exit 1; \
@@ -117,6 +137,8 @@ install: build
 		$(INSTALL) -D -m 0644 "$$f" \
 			$(DESTDIR)$(MANDIR)/man$$sec/$${f#man/} || exit 1; \
 	done
+	@test -f README.md && \
+		$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md || true
 
 # --- release ----------------------------------------------------------------
 
@@ -193,6 +215,7 @@ help:
 	@echo "  build          cargo build --release --locked"
 	@echo "  test           cargo test --locked"
 	@echo "  clippy         lint, warnings as errors"
+	@echo "  install-aux    everything but the binary; no cargo, for packaging"
 	@echo "  install        DESTDIR/PREFIX install: binary, units, man pages, docs"
 	@echo "  man            regenerate man pages from markdown (maintainer only)"
 	@echo "  man-check      fail if the committed roff is stale"
