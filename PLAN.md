@@ -516,7 +516,7 @@ instance-setup/
   README.md               what it does, and the explicit "does not" list
   SECURITY.md             trust model, section 9
   Makefile                copy flagger's; adjust NAME/MANPAGES, rest verbatim
-  STATUS.toml             per docs/design/status.md
+  STATUS.toml             boot-manager's shape: progress, notes, blockers
   docs/DESIGN.md
   man/instance-setup.8.md            + committed roff, per flagger's man convention
   man/cloud-config.5.md   the input format. Start from ucd's cloud-config.5.md
