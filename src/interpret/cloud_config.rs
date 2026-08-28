@@ -58,7 +58,7 @@ impl Default for WriteFile {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct User {
     pub name: String,
     /// Explicit ids from the seed. Absent for most seeds; `ids.rs` allocates.
@@ -84,6 +84,29 @@ pub struct User {
     pub system: bool,
 }
 
+impl Default for User {
+    fn default() -> Self {
+        User {
+            name: String::new(),
+            uid: None,
+            gid: None,
+            gecos: None,
+            homedir: None,
+            shell: None,
+            primary_group: None,
+            groups: Vec::new(),
+            passwd: None,
+            // PLAN.md 2.2: a seeded account is locked unless the seed supplies
+            // a hash. Written out rather than derived, so `User::default()`
+            // cannot hand a later caller an unlocked account.
+            lock_passwd: true,
+            ssh_authorized_keys: Vec::new(),
+            sudo: Vec::new(),
+            system: false,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Group {
     pub name: String,
@@ -99,7 +122,7 @@ pub struct Group {
 /// the target yet, so it carries the bytes and `repos.rs` decides where they
 /// land. See the man page's TRUST ANCHORS section for why the anchor must
 /// arrive out-of-band like this rather than being fetched.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Repo {
     pub name: String,
     pub url: Option<String>,
@@ -109,6 +132,23 @@ pub struct Repo {
     pub priority: i64,
     pub enabled: bool,
     pub consumes: Vec<String>,
+}
+
+impl Default for Repo {
+    fn default() -> Self {
+        Repo {
+            name: String::new(),
+            url: None,
+            path: None,
+            tuf_root: None,
+            // pkg-repos.d(5): priority defaults to 0, enabled to true. Match
+            // the man page's defaults rather than inventing our own, so a
+            // drop-in this writes and one `pkg repo add` writes agree.
+            priority: 0,
+            enabled: true,
+            consumes: Vec::new(),
+        }
+    }
 }
 
 /// Keys this milestone implements. Anything else is warned about and skipped.
@@ -251,12 +291,7 @@ impl CloudConfig {
     }
 
     fn parse_user(map: &yaml_rust2::yaml::Hash) -> Result<User, String> {
-        let mut u = User {
-            // PLAN.md 2.2: a seeded account is locked by default, and gets a
-            // password only if the seed supplies a hash.
-            lock_passwd: true,
-            ..User::default()
-        };
+        let mut u = User::default();
 
         for (key, value) in map {
             let Some(key) = key.as_str() else { continue };
@@ -405,13 +440,7 @@ impl CloudConfig {
     }
 
     fn parse_repo(map: &yaml_rust2::yaml::Hash) -> Result<Repo, String> {
-        let mut r = Repo {
-            // pkg-repos.d(5): priority defaults to 0, enabled to true. Match
-            // the man page's defaults rather than inventing our own, so a
-            // drop-in this writes and one `pkg repo add` writes agree.
-            enabled: true,
-            ..Repo::default()
-        };
+        let mut r = Repo::default();
 
         for (key, value) in map {
             let Some(key) = key.as_str() else {
