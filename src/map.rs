@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::ids::Allocator;
-use crate::interpret::cloud_config::{self, CloudConfig, Group};
+use crate::interpret::cloud_config::{self, CloudConfig};
 use crate::repos;
 use crate::userdb;
 
@@ -107,7 +107,7 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
         group_gids.insert(g.name.as_str(), gid);
         m.outputs.push(Output::Credential {
             name: userdb::group_credential(&g.name),
-            value: userdb::group_record(g, gid),
+            value: userdb::group_record(&g.name, gid, &g.members),
         });
     }
 
@@ -148,14 +148,9 @@ pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
         if own_group {
             // A user with no group is a record systemd will load and nothing
             // can own a file as. Emit the group the user's gid points at.
-            let g = Group {
-                name: user.name.clone(),
-                gid: Some(gid),
-                members: Vec::new(),
-            };
             m.outputs.push(Output::Credential {
                 name: userdb::group_credential(&user.name),
-                value: userdb::group_record(&g, gid),
+                value: userdb::group_record(&user.name, gid, &[]),
             });
         }
 

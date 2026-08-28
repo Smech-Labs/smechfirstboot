@@ -16,7 +16,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::interpret::cloud_config::{Group, User};
+use crate::interpret::cloud_config::User;
 
 /// The `privileged` section holds fields that are not world-readable --
 /// password hashes and ssh keys. Putting them at the top level instead is the
@@ -101,13 +101,13 @@ pub fn user_record(user: &User, uid: u32, gid: u32, extra_keys: &[String]) -> St
 }
 
 /// Render a group record.
-pub fn group_record(group: &Group, gid: u32) -> String {
+pub fn group_record(name: &str, gid: u32, members: &[String]) -> String {
     let mut rec = Map::new();
-    rec.insert("groupName".into(), json!(group.name));
+    rec.insert("groupName".into(), json!(name));
     rec.insert("gid".into(), json!(gid));
     rec.insert("disposition".into(), json!("regular"));
-    if !group.members.is_empty() {
-        rec.insert("members".into(), json!(group.members));
+    if !members.is_empty() {
+        rec.insert("members".into(), json!(members));
     }
     render(&Value::Object(rec))
 }
@@ -265,22 +265,12 @@ mod tests {
 
     #[test]
     fn group_records() {
-        let g = Group {
-            name: "devs".into(),
-            gid: None,
-            members: vec!["alice".into()],
-        };
-        let v = parse(&group_record(&g, 1500));
+        let v = parse(&group_record("devs", 1500, &["alice".to_string()]));
         assert_eq!(v["groupName"], "devs");
         assert_eq!(v["disposition"], "regular");
         assert_eq!(v["members"][0], "alice");
 
-        let empty = Group {
-            name: "solo".into(),
-            gid: None,
-            members: Vec::new(),
-        };
-        let v = parse(&group_record(&empty, 1500));
+        let v = parse(&group_record("solo", 1500, &[]));
         assert!(v.as_object().expect("obj").get("members").is_none());
     }
 
@@ -302,16 +292,6 @@ mod tests {
     #[test]
     fn records_end_with_a_newline() {
         assert!(user_record(&user("op"), 1000, 1000, &[]).ends_with('\n'));
-        assert!(
-            group_record(
-                &Group {
-                    name: "g".into(),
-                    gid: None,
-                    members: vec![]
-                },
-                1500
-            )
-            .ends_with('\n')
-        );
+        assert!(group_record("g", 1500, &[]).ends_with('\n'));
     }
 }
