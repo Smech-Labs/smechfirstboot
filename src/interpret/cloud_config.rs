@@ -47,6 +47,17 @@ pub struct WriteFile {
     pub owner: String,
 }
 
+impl WriteFile {
+    /// `owner` as the two tmpfiles fields it becomes. A bare name means the
+    /// group of the same name, which is cloud-init's reading of it.
+    pub fn owner_parts(&self) -> (&str, &str) {
+        match self.owner.split_once(':') {
+            Some((u, g)) => (u, g),
+            None => (self.owner.as_str(), self.owner.as_str()),
+        }
+    }
+}
+
 impl Default for WriteFile {
     fn default() -> Self {
         WriteFile {
@@ -408,10 +419,7 @@ impl CloudConfig {
         }
         // `owner` becomes two more fields of the same line and carries the
         // same injection unless it is constrained to real account names.
-        let (user, group) = match w.owner.split_once(':') {
-            Some((u, g)) => (u, g),
-            None => (w.owner.as_str(), w.owner.as_str()),
-        };
+        let (user, group) = w.owner_parts();
         if !valid_account_name(user) || !valid_account_name(group) {
             return Err(format!(
                 "owner {:?} is not a user or user:group name",

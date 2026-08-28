@@ -244,15 +244,7 @@ fn map_write_files(cfg: &CloudConfig, m: &mut Mapped) {
     for w in &cfg.write_files {
         // cloud-init's owner is "user:group"; a bare name means that user and
         // a group of the same name, which is what useradd would have made.
-        let (user, group) = match w.owner.split_once(':') {
-            Some((u, g)) => (u, g),
-            None => (w.owner.as_str(), w.owner.as_str()),
-        };
-        if user.is_empty() || group.is_empty() {
-            m.warnings
-                .push(format!("write_files {}: empty owner or group", w.path));
-            continue;
-        }
+        let (user, group) = w.owner_parts();
         match tmpfiles_file_line_owned(&w.path, &w.permissions, user, group, &w.content) {
             Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
             Err(why) => m
