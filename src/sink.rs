@@ -171,9 +171,7 @@ fn is_valid_credential_name(name: &str) -> bool {
 /// group- and world-readable on a default umask -- and systemd refuses to load
 /// from it.
 fn ensure_dir(dir: &Path, mode: u32) -> io::Result<()> {
-    if !dir.is_dir() {
-        std::fs::create_dir_all(dir)?;
-    }
+    std::fs::create_dir_all(dir)?;
     set_mode(dir, mode)
 }
 
