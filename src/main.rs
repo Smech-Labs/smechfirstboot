@@ -20,6 +20,8 @@ mod map;
 mod mount;
 mod repos;
 mod sink;
+#[cfg(test)]
+mod testutil;
 mod userdb;
 
 use std::io;

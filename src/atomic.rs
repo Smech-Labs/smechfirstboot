@@ -81,27 +81,7 @@ pub(crate) fn uniq() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A scratch directory that removes itself. The suite must not depend on
-    /// `tempfile` when the crate deliberately does not.
-    struct Scratch(std::path::PathBuf);
-
-    impl Scratch {
-        fn new(tag: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!("instance-setup-test-{tag}-{}", uniq()));
-            std::fs::create_dir_all(&dir).expect("create scratch");
-            Scratch(dir)
-        }
-        fn path(&self, name: &str) -> std::path::PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testutil::Scratch;
 
     #[test]
     fn writes_contents() {

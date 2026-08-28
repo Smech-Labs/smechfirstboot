@@ -317,7 +317,8 @@ mod tests {
 
     #[test]
     fn existing_drop_ins_are_found_by_name() {
-        let dir = std::env::temp_dir().join(format!("is-repos-{}", std::process::id()));
+        let s = crate::testutil::Scratch::new("repos");
+        let dir = s.dir();
         let repos_d = dir.join("etc/pkg/repos.d");
         std::fs::create_dir_all(&repos_d).expect("mkdir");
         std::fs::write(
@@ -328,10 +329,8 @@ mod tests {
         // Not a .toml, so not read.
         std::fs::write(repos_d.join("notes.txt"), "name = \"Ignored\"\n").expect("write");
 
-        let names = configured_names(&dir);
+        let names = configured_names(dir);
         assert_eq!(names, vec!["Base"]);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

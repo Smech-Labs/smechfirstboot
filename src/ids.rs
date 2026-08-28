@@ -86,35 +86,7 @@ impl Allocator {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Scratch(std::path::PathBuf);
-
-    impl Scratch {
-        fn new(tag: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!(
-                "instance-setup-ids-{tag}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            ));
-            std::fs::create_dir_all(dir.join("etc")).expect("scratch");
-            Scratch(dir)
-        }
-        fn passwd(&self, body: &str) {
-            std::fs::write(self.0.join("etc/passwd"), body).expect("write");
-        }
-        fn group(&self, body: &str) {
-            std::fs::write(self.0.join("etc/group"), body).expect("write");
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testutil::Scratch;
 
     #[test]
     fn allocation_starts_at_1000_on_an_image_with_no_accounts() {
