@@ -1,109 +1,33 @@
 phase = "implementing"
 api_stable = false
-spec = "PLAN.md"
-progress_pct = 72
-last_updated = "2026-08-23"
-notes = """
-2026-08-23 (review: a seed could write any file it liked): `write_files` wrote
-its `path`, `permissions` and `owner` into the tmpfiles line unescaped, and
-those are *fields*: whitespace-separated, with no escaping available for them.
-A newline in `path` ended the line and left the rest of the value standing as
-a directive of its own, so a seed could have systemd-tmpfiles create any file,
-with any mode and owner, as root. Exit 0, no warning. A bare space was the
-quiet version: it shifted the mode field along by one. Escaping the *contents*,
-which was done carefully, was never enough on its own. Refused at parse time
-now, and again in map.rs where the line is rendered, so a later keyword built
-from seed text cannot reintroduce it. `permissions` must be three or four
-octal digits: `0999` is digits, is not a mode, and costs the whole line.
 
-User and group names were unvalidated, and the sink's filename check was the
-only thing that caught one, part-way through apply(), as a hard error. So a
-seed with one bad name exited 1 with the earlier records already on disk and
-tmpfiles.extra, carrying every other keyword, never written. Validated at
-parse time now: a bad name is a warning and a skipped entry, like everything
-else malformed. A bad `primary-group` or `groups` *reference* drops the
-reference and keeps the account: systemd rejects a record over such a name,
-and one rejected record fails every other record in the same load.
+[progress]
+summary = "Seed in, credentials out: a config-drive is found by label, mounted read-only, and its cloud-config mapped onto systemd credentials and tmpfiles drop-ins for systemd-sysusers, systemd-userdb-load-credentials, systemd-firstboot and systemd-tmpfiles to apply. M1-M3 are done and verified on a real urlinux boot (config-2 CD-ROM seed, user created, ssh login, sudo drop-in, hostname applied). M4 is partly done out of order: `repos` and `write_files` both land, `envar`/`service`/`wait-for-network` do not. M7's docs are done -- SECURITY.md, both man pages, man-check and distcheck green -- and its recipe is the last piece, waiting on a hosted release tarball and a designer rust_plan run for the crate closure."
 
-Smaller things from the same pass: the visudo staging file is created
-O_EXCL|O_NOFOLLOW at 0600 rather than written through a symlink somebody could
-have planted; two repo names differing only in case are the duplicate they
-become, since the drop-in filename is lowercased; a seed-supplied uid or gid
-the image already uses is honoured and now says so.
-
-2026-08-23 (write_files, and a flag that never worked): `write_files` is
-implemented -- each entry becomes one `f+` line on `tmpfiles.extra`, the same
-sink `repos` and `sudo` already use. Driven by the live-usb composition in
-urlinux, where gdm has to be pointed at an autologin account: gdm reads
-exactly /etc/gdm/custom.conf, has no drop-in directory, and nothing else in
-cloud-config can express that.
-
-PLAN.md 3.4 asked what to do about the 4095-byte ceiling and said not to
-answer it by accident. Answered deliberately: the keyword documents the limit
-and refuses larger files, reporting each one and still writing the rest. A new
-sink is a real design change with its own ordering story against
-systemd-tmpfiles-setup, and the case that drove this is a 130-byte file.
-
-`encoding`, `append` and `defer` are refused rather than ignored -- each
-changes what ends up in the file, so honouring the entry while dropping the
-key writes something the seed did not ask for. Paths must be absolute with no
-`..`: `f+` follows the path as given and a seed is untrusted input.
-
-Also learned, and recorded in PLAN.md so M4 does not implement `service` and
-call it done: enabling a unit from a seed cannot affect the boot the seed is
-read on. The transaction for default.target resolves at the start of the boot,
-long before this runs in sysinit, so a .wants symlink written here takes
-effect on the NEXT boot. Same constraint sink.rs documents for runcmd. Unit
-enablement belongs in the image.
-
-**Bug fixed on the way: `--user-data-file` and `--openstack-metadata-file`
-were parsed, documented in --help, and never read.** acquire_seed() consulted
-only `config_drive`, so both flags silently fell through to searching by label
-and reported "no seed found" -- the worst shape a dead flag can take, since
-that message describes a real condition and gives no hint the flag was
-ignored. Found because it blocked testing write_files. `--dump` against a file
-works now too, which is what makes a seed reviewable before it is written to a
-medium.
-
-tests/write_files.rs runs the generated lines through the REAL
-systemd-tmpfiles, on the same principle tests/seed.rs builds real filesystems:
-two decoders run over the argument field -- C escapes, then specifier
-expansion -- and getting either wrong drops the line while systemd-tmpfiles
-exits 0 and writes nothing. A string assertion cannot see that. It covers the
-gdm case byte for byte, a `%` in content (the `%wheel` bug's shape), and
-leading-directory creation (verified against the tool, not assumed).
-
-M4 started out of order: the `repos` keyword landed, writing pkg-repos.d(5)
-drop-ins and TUF trust anchors under /etc/pkg via tmpfiles.extra. First-class
-rather than sugar over write_files, because pkg's drop-in errors are load-time
-and unscoped -- one bad file refuses every later pkg command for every repo --
-so the keyword validates the whole set and drops only the offender. PLAN.md 4.6
-and decision 7. Verified end to end: a two-repository seed through real
-systemd-tmpfiles produces exactly the man page's example layout, trust anchor
-byte-identical.
-It also found two tmpfiles.extra limits that bound every file-producing
-keyword, PLAN.md 3.4. `%` is a specifier and an unknown one drops the line
-with no file and exit 0 -- a live bug in M3's `sudo`, where `%wheel` is
-ordinary syntax, now escaped to `%%`. And the argument caps at 4095 bytes
-after escaping; oversized content is refused with a warning rather than
-dropped silently. Both retroactive to `sudo` and `hostname`.
-M7 docs done: SECURITY.md per PLAN.md section 9, man/instance-setup.8 and
-man/cloud-config.5 authored in markdown with roff committed, make man-check
-and make distcheck both green. Remaining for M7: the recipe, which needs a
-hosted release tarball (code.foo-projects.org/sofar) and a designer rust_plan
-run for the crate closure -- 4 new recipes (arraydeque, encoding_rs, lexopt,
-yaml-rust2) plus a hashlink 0.11 line.
-M3 verified on a real urlinux boot: config-2 CD-ROM seed, user created,
-ssh login, sudo drop-in, hostname applied.
-Not yet implemented and recognised-but-skipped: write_files, envar, service,
-wait-for-network (rest of M4); runcmd, fbootcmd, packages, instance-id guard
-(M5); offline mode (M6). Repositories can now be provisioned; installing
-packages from them is still M5.
-Known gap, pre-existing: --user-data-file and --openstack-metadata-file parse
-but acquire_seed() honours only --openstack-config-drive, so they are
-currently inert.
-"""
+[notes]
+done = [
+  "datasource + mount (M2): find the seed by filesystem label, mount it read-only under run/instance-setup/seed relative to the sink root, wait for the device with a bounded poll rather than assuming udev has run",
+  "identity keywords (M3): users, ssh authorized keys and per-user sudo rights become systemd userdb records and credentials. NOT sysusers.extra -- nothing can be both after the seed device and before systemd-sysusers, which the M1 spike proved by watching systemd break the ordering cycle by deleting systemd-tmpfiles-setup-dev.service and bringing the instance up with no static device nodes, silently",
+  "repos keyword (M4, out of order): pkg-repos.d(5) drop-ins and TUF trust anchors under /etc/pkg via tmpfiles.extra. First-class rather than sugar over write_files, because pkg's drop-in errors are load-time and unscoped -- one bad file refuses every later pkg command for every repo -- so the keyword validates the whole set and drops only the offender. Verified end to end: a two-repository seed through real systemd-tmpfiles produces exactly the man page's example layout, trust anchor byte-identical",
+  "two tmpfiles.extra limits found by that work, and they bind every file-producing keyword (PLAN.md 3.4). `%` is a specifier and an unknown one drops the line with no file and exit 0 -- a live bug in M3's `sudo`, where `%wheel` is ordinary syntax, now escaped to `%%`. And the argument caps at 4095 bytes after escaping; oversized content is refused with a warning rather than dropped silently. Both retroactive to `sudo` and `hostname`",
+  "write_files keyword: each entry becomes one `f+` line on tmpfiles.extra, the same sink repos and sudo use. Driven by the live-usb composition in urlinux, where gdm has to be pointed at an autologin account -- gdm reads exactly /etc/gdm/custom.conf, has no drop-in directory, and nothing else in cloud-config can express that. The 4095-byte ceiling is documented and refused rather than worked around; `encoding`, `append` and `defer` are refused rather than ignored, since each changes what ends up in the file; paths must be absolute with no `..`",
+  "FIXED 2026-08-23 (review: a seed could write any file it liked): write_files wrote its path, permissions and owner into the tmpfiles line unescaped, and those are *fields* -- whitespace-separated, with no escaping available for them. A newline in path ended the line and left the rest standing as a directive of its own, so a seed could have systemd-tmpfiles create any file, with any mode and owner, as root. Exit 0, no warning. A bare space was the quiet version: it shifted the mode field along by one. Escaping the *contents*, which was done carefully, was never enough on its own. Refused at parse time now, and again in map.rs where the line is rendered, so a later keyword built from seed text cannot reintroduce it. permissions must be three or four octal digits: 0999 is digits, is not a mode, and costs the whole line",
+  "FIXED 2026-08-23: user and group names were unvalidated, and the sink's filename check was the only thing that caught one, part-way through apply(), as a hard error -- so a seed with one bad name exited 1 with earlier records already on disk and tmpfiles.extra, carrying every other keyword, never written. Validated at parse time now: a bad name is a warning and a skipped entry, like everything else malformed. A bad primary-group or groups *reference* drops the reference and keeps the account, because systemd rejects a record over such a name and one rejected record fails every other record in the same load",
+  "FIXED 2026-08-23: the visudo staging file is created O_EXCL|O_NOFOLLOW at 0600 rather than written through a symlink somebody could have planted; two repo names differing only in case are the duplicate they become, since the drop-in filename is lowercased; a seed-supplied uid or gid the image already uses is honoured and now says so",
+  "FIXED 2026-08-23: --user-data-file and --openstack-metadata-file were parsed, documented in --help, and never read. acquire_seed() consulted only config_drive, so both fell through to searching by label and reported no seed found -- the worst shape a dead flag can take, since that message describes a real condition and gives no hint the flag was ignored. Found because it blocked testing write_files. --dump against a file works now too, which is what makes a seed reviewable before it is written to a medium",
+  "tests/write_files.rs runs the generated lines through the REAL systemd-tmpfiles, on the same principle tests/seed.rs builds real filesystems: two decoders run over the argument field -- C escapes, then specifier expansion -- and getting either wrong drops the line while systemd-tmpfiles exits 0 and writes nothing. A string assertion cannot see that. Covers the gdm case byte for byte, a `%` in content (the %wheel bug's shape), and leading-directory creation, verified against the tool rather than assumed",
+  "M7 docs: SECURITY.md per PLAN.md section 9, man/instance-setup.8 and man/cloud-config.5 authored in markdown with the roff committed, make man-check and make distcheck both green",
+]
+next = [
+  "rest of M4: envar, service, wait-for-network. `service` must NOT be implemented as unit enablement and called done -- the transaction for default.target resolves at the start of the boot, long before this runs in sysinit, so a .wants symlink written here takes effect on the NEXT boot. Same constraint sink.rs documents for runcmd. Unit enablement belongs in the image",
+  "M5: runcmd, fbootcmd, packages, instance-id guard. Repositories can be provisioned now; installing packages from them is still M5",
+  "M6: offline mode",
+  "M7 recipe: needs a hosted release tarball at code.foo-projects.org/sofar and a designer rust_plan run for the crate closure -- 4 new recipes (arraydeque, encoding_rs, lexopt, yaml-rust2) plus a hashlink 0.11 line",
+]
 
 [blockers]
-external = ["release tarball URL not yet hosted", "crate closure needs designer rust_plan"]
 internal = []
+external = [
+  "release tarball URL not yet hosted",
+  "crate closure needs designer rust_plan",
+]
