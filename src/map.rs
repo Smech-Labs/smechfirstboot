@@ -22,7 +22,6 @@ use crate::repos;
 use crate::userdb;
 
 /// One thing to write. The sink turns these into files.
-#[derive(Debug, PartialEq, Eq)]
 pub enum Output {
     /// A credential, written to `/run/credstore/<name>`.
     Credential { name: String, value: String },
@@ -37,7 +36,7 @@ pub enum Output {
 }
 
 /// Everything a document maps to, plus whatever was skipped on the way.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Mapped {
     pub outputs: Vec<Output>,
     pub warnings: Vec<String>,
@@ -356,7 +355,6 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
 }
 
 /// Outcome of running the rendered sudoers body past `visudo -c`.
-#[derive(Debug, PartialEq, Eq)]
 pub enum SudoersCheck {
     Valid,
     /// visudo could not be run at all -- absent from the image, typically,

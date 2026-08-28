@@ -32,7 +32,6 @@ const PKG_DIR: &str = "/etc/pkg";
 
 /// Why a repository was refused. Carried rather than logged here so the
 /// mapping layer owns every warning the run emits.
-#[derive(Debug, PartialEq, Eq)]
 pub enum Invalid {
     BadName,
     NoSource,
