@@ -109,6 +109,17 @@ dependency closure but pulls `unsafe-libyaml`, a transliteration of libyaml
 into raw-pointer Rust -- several thousand lines of unsafe code on exactly this
 path. `yaml-rust2` is safe Rust throughout. See `docs/DESIGN.md` section 2.
 
+## A seed cannot choose how much memory we allocate
+
+Seed documents are read with a 4 MiB per-document ceiling, and a document over
+it is refused with the size in the message rather than read. The documents come
+off a mounted, attacker-supplied filesystem and this runs in sysinit with the
+rest of the boot serialized behind it, so an unbounded read lets whoever wrote
+the medium decide how much memory an instance allocates before swap exists.
+Real cloud-config is single-digit KB, and each `write_files` entry is already
+bounded by the 4095-byte tmpfiles argument it maps to, so no legitimate seed
+comes near the ceiling.
+
 ## Reporting
 
 This is pre-release software with no deployed users. Report anything found to

@@ -125,17 +125,51 @@ impl Seed {
     }
 }
 
+/// The most any one seed document may be.
+///
+/// The documents come off a mounted, attacker-supplied filesystem, and this
+/// runs in sysinit with the rest of the boot serialized behind it: an
+/// unbounded `read` lets a seed decide how much memory PID 1's child
+/// allocates before swap exists. Real cloud-config is single-digit KB and the
+/// tmpfiles argument each `write_files` entry maps to caps at 4 KiB, so this
+/// is orders of magnitude above any legitimate seed.
+const DOCUMENT_MAX: u64 = 4 * 1024 * 1024;
+
 /// Read a file that may legitimately not exist.
 ///
 /// Only `NotFound` is absence. A permission error or an I/O error on a file
 /// that *is* there must surface: silently treating it as absent would turn a
 /// broken seed into a boot that looks clean and provisions nothing.
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match std::fs::read(path) {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    use std::io::Read;
+
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    };
+    let annotate = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    let size = f.metadata().map_err(annotate)?.len();
+    if size > DOCUMENT_MAX {
+        return Err(io::Error::other(format!(
+            "{}: {size} bytes exceeds the {DOCUMENT_MAX}-byte seed document limit",
+            path.display()
+        )));
     }
+    // Read one byte past the cap rather than trusting the size just stat'd:
+    // the file is on a filesystem the seed controls, and it can grow between
+    // the two calls.
+    let mut buf = Vec::with_capacity(size as usize);
+    f.take(DOCUMENT_MAX + 1)
+        .read_to_end(&mut buf)
+        .map_err(annotate)?;
+    if buf.len() as u64 > DOCUMENT_MAX {
+        return Err(io::Error::other(format!(
+            "{}: exceeds the {DOCUMENT_MAX}-byte seed document limit",
+            path.display()
+        )));
+    }
+    Ok(Some(buf))
 }
 
 /// The device carrying `label`, if udev has published one.
