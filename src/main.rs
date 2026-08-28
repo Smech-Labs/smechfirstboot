@@ -145,9 +145,11 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
     let timeout = args.seed_timeout.unwrap_or(SEED_WAIT_DEFAULT);
     let start = Instant::now();
     let mut waited = false;
+    let labels: Vec<&str> = Layout::ALL.iter().map(|l| l.label()).collect();
     loop {
-        for layout in Layout::ALL {
-            let Some(device) = datasource::device_for_label(layout.label()) else {
+        let devices = datasource::devices_for_labels(&labels);
+        for (layout, device) in Layout::ALL.iter().zip(devices) {
+            let Some(device) = device else {
                 continue;
             };
             if waited {

@@ -178,22 +178,39 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// the medium uppercased, because iso9660 volume identifiers are conventionally
 /// upper case and mkisofs will happily do that silently. Matching only the
 /// exact string is a no-seed boot that looks like no seed was attached.
-pub fn device_for_label(label: &str) -> Option<PathBuf> {
-    device_for_label_in(Path::new(BY_LABEL), label)
+#[cfg(test)]
+fn device_for_label_in(dir: &Path, label: &str) -> Option<PathBuf> {
+    devices_for_labels_in(dir, &[label])
+        .into_iter()
+        .next()
+        .flatten()
 }
 
-fn device_for_label_in(dir: &Path, label: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
+/// The devices carrying `labels`, in the same order, from one scan.
+///
+/// The seed search polls for up to five seconds and has two labels to look
+/// for; scanning per label doubled the `getdents64` traffic for a directory
+/// that answers both in one pass. Positional so the caller keeps its own
+/// precedence rather than inheriting readdir order.
+pub fn devices_for_labels(labels: &[&str]) -> Vec<Option<PathBuf>> {
+    devices_for_labels_in(Path::new(BY_LABEL), labels)
+}
+
+fn devices_for_labels_in(dir: &Path, labels: &[&str]) -> Vec<Option<PathBuf>> {
+    let mut found = vec![None; labels.len()];
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
     for entry in entries.flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(label)
-        {
-            return Some(entry.path());
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        for (i, label) in labels.iter().enumerate() {
+            if found[i].is_none() && name.eq_ignore_ascii_case(label) {
+                found[i] = Some(entry.path());
+            }
         }
     }
-    None
+    found
 }
 
 #[cfg(test)]
