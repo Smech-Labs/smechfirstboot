@@ -114,10 +114,6 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         },
 
-        // The mapping table is M3. Until then the binary refuses rather than
-        // exiting 0 having provisioned nothing: a silent success here is
-        // indistinguishable, from the outside, from a seed that was read and
-        // found empty.
         Mode::Run => provision(&args),
     }
 }
