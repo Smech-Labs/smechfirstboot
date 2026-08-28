@@ -14,45 +14,12 @@
 //! ones that do not mount -- building the image, and reading an unpacked tree --
 //! run everywhere, which is the payoff for keeping mount.rs thin.
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 use std::process::Command;
 
-/// A scratch directory that removes itself. No `tempfile`: the crate
-/// deliberately does not depend on it, and the suite should not either.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(tag: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!(
-            "instance-setup-seed-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).expect("scratch");
-        Scratch(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
+use common::{Scratch, have, instance_setup_bin};
 
 /// The iso9660 writer to use, whichever is installed.
 fn iso_tool() -> Option<&'static str> {
@@ -140,15 +107,6 @@ fn build_vfat(src: &Path, label: &str, out: &Path) -> bool {
         );
     }
     true
-}
-
-fn instance_setup_bin() -> PathBuf {
-    // The integration test binary lives in target/<profile>/deps/, so the
-    // binary under test is two levels up.
-    let mut p = std::env::current_exe().expect("current_exe");
-    p.pop();
-    p.pop();
-    p.join("instance-setup")
 }
 
 /// Run `--dump` against a path and return (success, stdout).

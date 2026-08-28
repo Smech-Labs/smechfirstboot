@@ -11,63 +11,22 @@
 //! Skips when `systemd-tmpfiles` is absent, like the seed tests skip without
 //! xorriso.
 
-use std::path::{Path, PathBuf};
+mod common;
+
 use std::process::Command;
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(tag: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!(
-            "instance-setup-wf-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).expect("scratch");
-        Scratch(dir)
-    }
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn have_tmpfiles() -> bool {
-    Command::new("systemd-tmpfiles")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-fn instance_setup() -> PathBuf {
-    // The test binary sits in target/<profile>/deps/, so the binary under test
-    // is two levels up.
-    let mut p = std::env::current_exe().expect("current_exe");
-    p.pop();
-    p.pop();
-    p.push("instance-setup");
-    p
-}
+use common::{Scratch, have, instance_setup_bin};
 
 /// Run instance-setup over `user_data` into a staging root, then hand the
 /// `tmpfiles.extra` it produced to the real `systemd-tmpfiles --create`.
 ///
 /// Returns the root the files landed in.
 fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
-    if !have_tmpfiles() {
+    if !have("systemd-tmpfiles") {
         eprintln!("skipping: systemd-tmpfiles not present");
         return None;
     }
-    let bin = instance_setup();
+    let bin = instance_setup_bin();
     if !bin.exists() {
         eprintln!("skipping: {} not built", bin.display());
         return None;
