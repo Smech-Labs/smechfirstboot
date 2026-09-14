@@ -241,6 +241,47 @@ statement read as stricter than the code.
 
 ---
 
+### 3.5 `network-config` has no credential path either, found 2026-09-09
+
+Same shape as 3.2, and it invalidates the passthrough half of 4.3.
+
+`systemd-network-generator` does import credentials: `network.conf.*`,
+`network.link.*`, `network.netdev.*` and `network.network.*`, confirmed in the
+binary and in `ImportCredential=` on its unit. Two things stop that being a
+sink here.
+
+- **It does not read `network-config`.** The generator translates `ip=` from
+  the kernel command line and nothing else. Handing it a cloud-init network
+  document, as 4.3 says to, is a no-op: there is no code in it that parses one.
+  The credentials it imports must already be `.network`/`.link`/`.netdev`
+  files, so something still has to write those.
+- **It runs too early to be fed.** Its unit is `DefaultDependencies=no` with
+  `Before=network-pre.target systemd-udevd.service`. udev precedes
+  `local-fs.target`, which this unit is `After=`, so the generator has already
+  run by the time the seed is mounted. A credential written here lands for the
+  next boot, not this one. Exactly the trap 3.2 records for `system.hostname`.
+
+What is reachable: `systemd-networkd` searches `/run/systemd/network` (it is in
+its search paths beside `/etc` and `/usr`), and its unit is
+`After=systemd-udevd.service network-pre.target systemd-sysusers.service
+systemd-sysctl.service` with nothing ordering it before `local-fs.target`. So
+`Before=systemd-networkd.service` can be added to the pre-network unit without
+closing a cycle, and a `.network` file written into `/run/systemd/network/` is
+read on the boot that wrote it. That is the same class of sink as the generated
+units in `/run/systemd/system/`, not a new kind of side effect.
+
+The cost of that ordering edge is that `systemd-networkd` now waits on this
+unit, bounded by its `TimeoutStartSec=90s`. Acceptable, and the failure mode is
+the designed one: the unit fails, the boot continues, networkd starts with
+whatever the image ships.
+
+One thing stays out regardless of scope: **`set-name` interface renaming cannot
+work from here.** `.link` files are consumed by udev when the device appears,
+which is before `local-fs.target` by the same argument as above. There is no
+ordering position that is both after the seed device and before udev names the
+NICs, which is 3.1's finding wearing a different hat. Renaming belongs in the
+image.
+
 ## 4. Scope
 
 ### 4.1 In scope
@@ -373,6 +414,41 @@ because by then the failure is a log line rather than a missing repository.
 Write the files early because that is the only thing that works pre-network
 and offline; let `pkg` confirm the result once it can.
 
+### 4.7 `network-config`: in scope, narrowly. Decided 2026-09-09
+
+4.3 said not to exceed `ucd`'s reach without a decision. This is the decision.
+
+Today the document is read into the seed, printed by `--dump`, and then
+dropped. That is the worst of the options available: the operator's seed is
+accepted and silently does nothing.
+
+**In scope: a translator from NoCloud `network-config` to `.network` files in
+`/run/systemd/network/`, covering the addressing keys and nothing else.**
+
+- v2 `ethernets`: `match.macaddress`, `addresses`, `gateway4`, `gateway6`,
+  `dhcp4`, `dhcp6`, `mtu`, `routes` (`to`/`via`), `nameservers.addresses`,
+  `nameservers.search`.
+- v1 `physical` with `subnets` (`static`, `dhcp`, `dhcp4`, `dhcp6`), and
+  `nameserver` entries.
+- Filename `10-instance-setup-<iface>.network`. The numeric prefix is what puts
+  the seed ahead of an image default such as `80-dhcp.network`: networkd
+  applies the first lexical match per link. M9 tests that rather than trusting
+  it.
+
+**Out of scope, and these are the parts of the reference implementation not to
+copy:** VLANs, bonds, bridges, `set-name` renaming (3.5), rewriting
+`/etc/resolv.conf`, and deleting files this tool did not write. DNS goes into
+the `.network` file as `DNS=` and `Domains=`, where networkd and resolved
+already know what to do with it.
+
+**Deferred: OpenStack `network_data.json`.** `config-2` carries a third schema,
+neither v1 nor v2, and `datasource.rs` already points at it. A seed carrying
+one gets the warn-and-skip every unimplemented keyword gets, until there is a
+reason to write a second translator.
+
+This does not reopen the rest of 4.3. There is still no netplan translator
+here, and no ambition toward the ~90 modules.
+
 ### 4.3 Out of scope, and say so in the README
 
 - **`--fix-disk`.** `systemd-repart` and `x-systemd.growfs` are declared in the
@@ -380,10 +456,11 @@ and offline; let `pkg` confirm the result once it can.
 - **The wider cloud-config surface.** No Ansible, Chef, Puppet, apt, snap, disk
   partitioning, none of the ~90 modules cloud-init grew. Unknown keyword means
   warn and skip.
-- **Network config beyond passthrough.** If `network-config` is present, hand
-  it to `systemd-network-generator` or write the credential and stop. Do not
-  grow a netplan translator. `~/git/clr-cloud-init/docs/network-config.md`
-  records how far `ucd` went; do not exceed it without a decision.
+- **Network config beyond addressing.** Superseded in part by 4.7, decided
+  2026-09-09: the passthrough this bullet described does not exist, per the 3.5
+  finding. Addressing is translated; VLANs, bonds, bridges, interface renaming
+  and `/etc/resolv.conf` stay out. Do not grow a netplan translator.
+  `~/git/clr-cloud-init/docs/network-config.md` records how far `ucd` went.
 
 ### 4.4 IMDS -- deferred, but do not over-scope the deferral
 
@@ -781,6 +858,109 @@ Per 4.4: raw `TcpStream`, the two AWS endpoints, no HTTP crate. Runs from the
 post-network unit. Do not start this without the maintainer saying a cloud
 target is real.
 
+### M9: `network-config`
+
+Per 4.7, on the 3.5 finding. Independent of M5 and M6; it needs nothing from
+either.
+
+1. `Output::File { path, mode, content }` in `map.rs`, written by `sink.rs`
+   relative to the sink root, atomically, the way credentials already are. This
+   is the first output that is neither a credential nor a `tmpfiles.extra`
+   line, and it is what makes `/run/systemd/network/` reachable under `--root`
+   in a test.
+2. `interpret/network_config.rs`: v2 `ethernets` first, then v1. Hand-mapped
+   against the YAML AST like `cloud_config.rs`, same warn-and-skip discipline,
+   same rule that a malformed entry costs its own interface and nothing else.
+3. Rendering: `[Match]` on `Name=` or `MACAddress=`; `[Network]` for `DHCP=`,
+   `Address=`, `Gateway=`, `DNS=`, `Domains=`; a `[Route]` section per static
+   route; `[Link]` for `MTUBytes=`.
+4. `Before=systemd-networkd.service` in `instance-setup-pre-network.service`,
+   carrying 3.5's reasoning in the comment, in the style the rest of that file
+   is commented.
+
+Validation at parse time, not render time, because every field is seed text: an
+interface name that is not a usable name, an address that is not CIDR, a
+gateway that is not an address, a route destination that is neither CIDR nor
+`default`. A bad value drops its own line, a bad interface drops its own file,
+neither costs the rest of the seed. The `.network` format has no escaping to
+get wrong the way `tmpfiles.extra` does (3.4), but it shares the property that
+a rejected line is silent, which is what the validation is for.
+
+Tests: fixtures from real hypervisor output rather than hand-written YAML, per
+section 10's rule about mocks. Proxmox single-NIC and multi-NIC, a static v1
+and a DHCP v1. Assert 4.7's first-lexical-match precedence claim against a real
+networkd rather than restating it. And prove the ordering edge on a real boot
+before calling this done, the way M1 proved the sysusers cycle: a seed with a
+static address, `networkctl` showing it applied on the first boot and not the
+second.
+
+### M10: the small batch
+
+`timezone`, the `/etc/hosts` entry, `encoding: b64`, unit hardening, and the
+disable marker. Independent of M9 and of each other. None of them needs a new
+sink, and none is large enough to be its own milestone.
+
+**`timezone`.** Not `firstboot.timezone`. That credential exists (it is in the
+`systemd-firstboot` binary beside `firstboot.hostname`) and it is dead for the
+reason 3.2 records: `ConditionFirstBoot=yes`. Use the `hostname` shape, which
+is already the decided precedent for this exact situation: an `L+` line on
+`tmpfiles.extra` for persistence, plus a `timedatectl set-timezone` command for
+this boot.
+
+```
+L+ /etc/localtime - - - - ../usr/share/zoneinfo/Europe/Berlin
+```
+
+Verified against the real `systemd-tmpfiles` on 2026-09-09: exit 0, correct
+symlink. The zone name is seed text that becomes a path, so it is validated as
+a relative path with no `..` and confirmed to exist under
+`/usr/share/zoneinfo` before the line is written. An unknown zone is a warning
+and a skip, not a dangling symlink over `/etc/localtime`.
+
+**The `/etc/hosts` loopback entry.** `hostname -f` and sudo's host lookup both
+want it, and the seed already carries the FQDN. `w+` appends without touching
+what the image shipped, verified the same way and on the same day:
+
+```
+w+ /etc/hosts - - - - 127.0.1.1 host.example.com host
+```
+
+Only when `fqdn`, or a dotted `hostname`, is present. `w+` appends on every
+run, so this needs a guard against a second application or it grows the file by
+a line per boot. That guard is M5's instance-id persistence, so this half waits
+for M5 even though the rest of M10 does not.
+
+**`write_files` with `encoding: b64`.** M4 refused `encoding` wholesale. That
+call was right for `gz` and stays right. `b64` is different: it is what nearly
+every seed generator emits for content containing a quote or a newline, so
+refusing it reads as the keyword being broken rather than as a documented
+limit. Decode at parse time, so 3.4's escaping and 4095-byte ceiling then apply
+to the decoded bytes, which is the correct order. Hand-rolled, no crate:
+base64 decoding is thirty lines and section 7 does not spend a dependency on
+it. `gz`, `gz+b64`, `append` and `defer` stay refused, on M4's reasoning
+unchanged.
+
+**Unit hardening.** Both units. This process parses attacker-supplied YAML as
+root before sysusers, which is the position that earns it. `ProtectSystem=strict`
+with `ReadWritePaths=` naming only `/run/credstore`, `/run/systemd/system`,
+`/run/instance-setup`, and `/run/systemd/network` once M9 lands; an explicit
+`CapabilityBoundingSet` of what mounting and writing actually need;
+`NoNewPrivileges`, `RestrictSUIDSGID`, `MemoryDenyWriteExecute`,
+`RestrictNamespaces`, `RestrictRealtime`, `LockPersonality`, and the
+`ProtectKernel*` set. `PrivateNetwork=yes` with `IPAddressDeny=any` on the
+pre-network unit only: the post-network unit is the one that reaches `pkg`, and
+IMDS if M8 ever becomes real.
+
+Confirm the seed still mounts under the sandbox on a real boot before
+committing it. Block device access and the `PrivateDevices` family are in
+tension, and finding that out in the dogfood VM is cheaper than reasoning about
+it. `systemd-analyze security` on both units afterwards, as the record.
+
+**`/etc/cloud/cloud-init.disabled`.** `ConditionPathExists=!` on both units. One
+line, no code, and it is the disable gesture every operator arriving from
+cloud-init already has in their fingers. Document it in `instance-setup.8`
+beside the seed sources.
+
 ---
 
 ## 9. Security posture -- write it down in SECURITY.md
@@ -891,6 +1071,18 @@ may revisit; reopening one is a conversation, not a commit.
    section 4.6. The deciding fact is that `pkg`'s drop-in errors are load-time
    and unscoped: one bad drop-in refuses every later `pkg` command, for every
    repository.
+
+8. **`network-config` is translated, not passed through.** Decided
+   2026-09-09, section 4.7, on the 3.5 finding that there is nothing to pass it
+   to: `systemd-network-generator` reads `ip=` and not cloud-init documents,
+   and runs before this unit could feed it in any case. Scope is addressing
+   only. VLANs, bonds and bridges stay out pending a reason; interface renaming
+   stays out permanently, because no ordering position reaches udev in time.
+
+9. **`encoding: b64` is accepted; M4's other refusals stand.** Decided
+   2026-09-09, M10. This narrows M4 rather than reversing it. `b64` is a
+   transport encoding for the same bytes, where `gz`, `append` and `defer` each
+   change what ends up in the file, which was M4's actual argument.
 
 ### Still open
 
