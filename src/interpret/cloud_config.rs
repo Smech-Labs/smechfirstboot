@@ -306,7 +306,15 @@ impl CloudConfig {
 
         for (key, value) in map {
             let Some(key) = key.as_str() else { continue };
-            match key {
+            // cloud-config spells the multi-word user keys with underscores
+            // (`lock_passwd`, `ssh_authorized_keys`); ucd's documents used
+            // hyphens. Both are in the wild, the top-level keys already take
+            // either, and an unrecognised key fails the whole record -- so a
+            // seed written to the canonical spelling lost its account to a
+            // warning nobody was reading. Normalise instead of listing every
+            // key twice. No key here has a meaningful underscore.
+            let matched = key.replace('_', "-");
+            match matched.as_str() {
                 "name" => u.name = value.as_str().unwrap_or_default().to_string(),
                 "uid" => u.uid = small_id(value),
                 "gid" => u.gid = small_id(value),
@@ -606,6 +614,69 @@ mod tests {
 
     fn parse(s: &str) -> CloudConfig {
         CloudConfig::parse(s).expect("parse")
+    }
+
+    /// The document live-install writes, verbatim. It spells the key the way
+    /// cloud-config does, `lock_passwd`, and parse_user accepted only
+    /// `lock-passwd` -- so the key fell through to the unknown-key arm, which
+    /// fails the whole record, and the installed machine came up with no
+    /// account at all. The only trace was one warning.
+    ///
+    /// Held byte-for-byte on purpose: the two programs are in separate repos
+    /// and nothing else makes them agree on a spelling.
+    #[test]
+    fn the_document_the_installer_writes_yields_one_unlocked_account() {
+        let c = parse(
+            "#cloud-config\n             \n             hostname: box\n             \n             users:\n             \x20 - name: tester\n             \x20   shell: /bin/bash\n             \x20   passwd: '$y$j9T$saltsalt$hashhash'\n             \x20   lock_passwd: false\n             \x20   sudo: ALL=(ALL) ALL\n             \x20   groups:\n             \x20     - wheel\n             \x20     - video\n             \x20     - audio\n             \x20     - input\n",
+        );
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(
+            c.users.len(),
+            1,
+            "the account was dropped: {:?}",
+            c.warnings
+        );
+        let u = &c.users[0];
+        assert_eq!(u.name, "tester");
+        assert!(
+            !u.lock_passwd,
+            "the account is locked and cannot be logged in to"
+        );
+        assert_eq!(u.passwd.as_deref(), Some("$y$j9T$saltsalt$hashhash"));
+        assert_eq!(u.shell.as_deref(), Some("/bin/bash"));
+        assert_eq!(u.groups, ["wheel", "video", "audio", "input"]);
+        assert_eq!(u.sudo, ["ALL=(ALL) ALL"]);
+    }
+
+    /// Both spellings, for every multi-word user key, and an unknown key is
+    /// still refused rather than quietly dropped.
+    #[test]
+    fn user_keys_take_either_underscores_or_hyphens() {
+        for key in ["lock_passwd", "lock-passwd"] {
+            let c = parse(&format!(
+                "users:\n  - name: a\n    passwd: '$y$x'\n    {key}: false\n"
+            ));
+            assert!(c.warnings.is_empty(), "{key}: {:?}", c.warnings);
+            assert!(!c.users[0].lock_passwd, "{key} did not unlock the account");
+        }
+        for key in ["primary_group", "primary-group"] {
+            let c = parse(&format!("users:\n  - name: a\n    {key}: staff\n"));
+            assert_eq!(c.users[0].primary_group.as_deref(), Some("staff"), "{key}");
+        }
+        for key in ["ssh_authorized_keys", "ssh-authorized-keys"] {
+            let c = parse(&format!(
+                "users:\n  - name: a\n    {key}:\n      - ssh-ed25519 AAAA\n"
+            ));
+            assert_eq!(
+                c.users[0].ssh_authorized_keys,
+                ["ssh-ed25519 AAAA"],
+                "{key}"
+            );
+        }
+        let c = parse("users:\n  - name: a\n    nonsense: 1\n");
+        assert!(c.users.is_empty());
+        assert_eq!(c.warnings.len(), 1);
+        assert!(c.warnings[0].contains("nonsense"), "{:?}", c.warnings);
     }
 
     #[test]
