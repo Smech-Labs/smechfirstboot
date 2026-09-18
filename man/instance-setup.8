@@ -17,6 +17,9 @@ credentials.
 .PP
 \f[CR]instance\-setup \-\-ordering\-probe\f[R] [\f[CR]\-\-root\f[R]
 \f[I]DIR\f[R]]
+.PP
+\f[CR]instance\-setup \-\-offline \-\-root\f[R] \f[I]DIR\f[R]
+\f[CR]\-u\f[R] \f[I]FILE\f[R]
 .SS DESCRIPTION
 \f[CR]instance\-setup\f[R] finds a cloud config\-drive, parses the
 cloud\-config document on it, and writes the result into the systemd
@@ -61,7 +64,55 @@ conventionally upper case.
 The seed is mounted \f[CR]nodev,nosuid,noexec,ro\f[R] and unmounted as
 soon as the documents are in memory.
 See \f[B]security\f[R](7) considerations in \f[CR]SECURITY.md\f[R].
+.SS OFFLINE MODE
+\f[CR]\-\-offline\f[R] bakes a seed into a root that is not booted
+\-\- an installer\[aq]s target, mounted \-\- instead of provisioning the
+running system.
+The credential store is a tmpfs on the installed system, so offline mode
+writes what the first boot would have persisted from it instead:
+.IP \[bu] 2
+userdb drop\-ins under \f[CR]/etc/userdb/\f[R], split the way
+\f[CR]userdbctl load\-credentials\f[R] splits them:
+\f[CR]<name>.user\f[R] without the \f[CR]privileged\f[R] section,
+\f[CR]<name>.user\-privileged\f[R] holding it, the
+\f[CR]<uid>.user\f[R] symlinks, \f[CR]<name>.group\f[R] for each group
+the seed creates, and a \f[CR]<user>:<group>.membership\f[R] record per
+supplementary group;
+.IP \[bu] 2
+the home directory of each regular account, \f[CR]0700\f[R], owned by
+it, with \f[CR]/etc/skel\f[R] copied in;
+.IP \[bu] 2
+\f[CR]/etc/sudoers.d/50\-instance\-setup\-<name>\f[R] for a per\-user
+\f[CR]sudo\f[R], still checked with \f[CR]visudo \-c\f[R];
+.IP \[bu] 2
+\f[CR]/etc/hostname\f[R];
+.IP \[bu] 2
+\f[CR]/etc/instance\-setup/baked\f[R], last.
+.PP
+uids and gids are allocated from the target alone \-\- its
+\f[CR]/etc/passwd\f[R], \f[CR]/etc/group\f[R] and
+\f[CR]/etc/userdb\f[R] \-\- upward from 1000.
+An account the target already has in \f[CR]/etc/userdb\f[R] keeps its
+ids, so baking the same seed twice writes the same records.
+.PP
+Offline mode never falls back to the host: it needs \f[CR]\-\-root\f[R]
+and an explicit seed (\f[CR]\-u\f[R] or
+\f[CR]\-\-openstack\-config\-drive\f[R]), never searches for a seed
+device, and never reads the host\[aq]s accounts.
+It refuses rather than skips.
+A seed that carries anything it cannot bake \-\- a keyword not
+implemented, a command for the first boot such as \f[CR]runcmd\f[R],
+script user\-data, \f[CR]network\-config\f[R], a user key live mode
+ignores \-\- fails the run, and so does an account already in the
+target\[aq]s \f[CR]/etc/passwd\f[R], a supplementary group the target
+does not define in \f[CR]/etc/group\f[R], \f[CR]/etc/userdb\f[R] or
+\f[CR]sysusers.d\f[R], or an owner it cannot set without root.
+All of that is checked before anything is written.
 .SS OPTIONS
+.TP
+\f[CR]\-\-offline\f[R]
+Bake the seed into the root given by \f[CR]\-\-root\f[R].
+See \f[B]OFFLINE MODE\f[R].
 .TP
 \f[CR]\-\-dump\f[R]
 Parse the seed and print what was found \-\- layout and document sizes,
@@ -84,9 +135,10 @@ Read \f[CR]meta_data.json\f[R] from \f[I]FILE\f[R] instead of from a
 seed device.
 .TP
 \f[CR]\-\-root\f[R] \f[I]DIR\f[R]
-Write the credential tree under \f[I]DIR\f[R] instead of \f[CR]/\f[R].
+Write under \f[I]DIR\f[R] instead of \f[CR]/\f[R].
 The sink takes its root as a parameter, so the whole mapping layer is
 exercisable unprivileged against a temporary tree.
+With \f[CR]\-\-offline\f[R], the root to bake into; required there.
 .TP
 \f[CR]\-\-no\-network\f[R]
 Use local datasources only.
@@ -103,6 +155,8 @@ This unit is ordered after \f[CR]local\-fs.target\f[R], which is
 slow\-to\-appear device can otherwise be missed.
 \f[CR]0\f[R] disables the wait, which is right for an image that never
 carries a seed.
+A root baked with \f[CR]\-\-offline\f[R] defaults to \f[CR]0\f[R]: it
+looks once, so a seed attached from the start is still used.
 .TP
 \f[CR]\-\-run\-commands\f[R]
 Execute the commands a previous run derived from the seed.
@@ -184,6 +238,9 @@ It exits non\-zero on a malformed seed.
 A non\-zero exit never blocks the boot: \f[CR]sysinit.target\f[R] only
 \f[CR]Wants\f[R] this unit, so the instance comes up regardless and the
 failure is in the journal and on the console.
+.PP
+With \f[CR]\-\-offline\f[R] it exits 0 only when everything in the seed
+was baked, and non\-zero with the reason on standard error otherwise.
 .SS FILES
 .TP
 \f[CR]/run/credstore/\f[R]
@@ -199,6 +256,14 @@ Never a shell script: the contents come from an unauthenticated medium.
 Repository drop\-ins and trust anchors written from the seed\[aq]s
 \f[CR]repos\f[R] keyword, through \f[CR]tmpfiles.extra\f[R].
 Format: \f[B]pkg\-repos.d\f[R](5).
+.TP
+\f[CR]/etc/userdb/\f[R]
+Where \f[CR]systemd\-userdb\-load\-credentials\f[R] persists the
+records it loads, and where \f[CR]\-\-offline\f[R] writes them.
+.TP
+\f[CR]/etc/instance\-setup/baked\f[R]
+Written by \f[CR]\-\-offline\f[R].
+Its presence makes the seed wait default to \f[CR]0\f[R].
 .SS SEE ALSO
 \f[CR]cloud\-config\f[R](5), \f[CR]pkg\-repos.d\f[R](5),
 \f[CR]systemd.system\-credentials\f[R](7),

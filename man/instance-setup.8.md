@@ -15,6 +15,8 @@ Read instance configuration from a cloud config-drive into systemd credentials.
 
 `instance-setup --ordering-probe` \[`--root` *DIR*]
 
+`instance-setup --offline --root` *DIR* `-u` *FILE*
+
 ## DESCRIPTION
 
 `instance-setup` finds a cloud config-drive, parses the cloud-config document
@@ -55,7 +57,44 @@ case.
 The seed is mounted `nodev,nosuid,noexec,ro` and unmounted as soon as the
 documents are in memory. See **security**(7) considerations in `SECURITY.md`.
 
+## OFFLINE MODE
+
+`--offline` bakes a seed into a root that is not booted -- an installer's
+target, mounted -- instead of provisioning the running system. The credential
+store is a tmpfs on the installed system, so offline mode writes what the
+first boot would have persisted from it instead:
+
+- userdb drop-ins under `/etc/userdb/`, split the way
+  `userdbctl load-credentials` splits them: `<name>.user` without the
+  `privileged` section, `<name>.user-privileged` holding it, the
+  `<uid>.user` symlinks, `<name>.group` for each group the seed creates, and a
+  `<user>:<group>.membership` record per supplementary group;
+- the home directory of each regular account, `0700`, owned by it, with
+  `/etc/skel` copied in;
+- `/etc/sudoers.d/50-instance-setup-<name>` for a per-user `sudo`, still
+  checked with `visudo -c`;
+- `/etc/hostname`;
+- `/etc/instance-setup/baked`, last.
+
+uids and gids are allocated from the target alone -- its `/etc/passwd`,
+`/etc/group` and `/etc/userdb` -- upward from 1000. An account the target
+already has in `/etc/userdb` keeps its ids, so baking the same seed twice
+writes the same records.
+
+Offline mode never falls back to the host: it needs `--root` and an explicit
+seed (`-u` or `--openstack-config-drive`), never searches for a seed device,
+and never reads the host's accounts. It refuses rather than skips. A seed that
+carries anything it cannot bake -- a keyword not implemented, a command for
+the first boot such as `runcmd`, script user-data, `network-config`, a user
+key live mode ignores -- fails the run, and so does an account already in the
+target's `/etc/passwd`, a supplementary group the target does not define in
+`/etc/group`, `/etc/userdb` or `sysusers.d`, or an owner it cannot set without
+root. All of that is checked before anything is written.
+
 ## OPTIONS
+
+`--offline`
+:   Bake the seed into the root given by `--root`. See **OFFLINE MODE**.
 
 `--dump`
 :   Parse the seed and print what was found -- layout and document sizes,
@@ -75,9 +114,9 @@ documents are in memory. See **security**(7) considerations in `SECURITY.md`.
 :   Read `meta_data.json` from *FILE* instead of from a seed device.
 
 `--root` *DIR*
-:   Write the credential tree under *DIR* instead of `/`. The sink takes its
-    root as a parameter, so the whole mapping layer is exercisable
-    unprivileged against a temporary tree.
+:   Write under *DIR* instead of `/`. The sink takes its root as a parameter,
+    so the whole mapping layer is exercisable unprivileged against a temporary
+    tree. With `--offline`, the root to bake into; required there.
 
 `--no-network`
 :   Use local datasources only. Accepted and currently a no-op: every
@@ -91,7 +130,8 @@ documents are in memory. See **security**(7) considerations in `SECURITY.md`.
     ordered after `local-fs.target`, which is *not* ordered after udev
     finishes coldplug, so a seed on a slow-to-appear device can otherwise be
     missed. `0` disables the wait, which is right for an image that never
-    carries a seed.
+    carries a seed. A root baked with `--offline` defaults to `0`: it looks
+    once, so a seed attached from the start is still used.
 
 `--run-commands`
 :   Execute the commands a previous run derived from the seed. Invoked by
@@ -135,6 +175,9 @@ A non-zero exit never blocks the boot: `sysinit.target` only `Wants` this
 unit, so the instance comes up regardless and the failure is in the journal
 and on the console.
 
+With `--offline` it exits 0 only when everything in the seed was baked, and
+non-zero with the reason on standard error otherwise.
+
 ## FILES
 
 `/run/credstore/`
@@ -148,6 +191,13 @@ and on the console.
 `/etc/pkg/repos.d/<priority>-<name>.toml`, `/etc/pkg/<name>.root.json`
 :   Repository drop-ins and trust anchors written from the seed's `repos`
     keyword, through `tmpfiles.extra`. Format: **pkg-repos.d**(5).
+
+`/etc/userdb/`
+:   Where `systemd-userdb-load-credentials` persists the records it loads,
+    and where `--offline` writes them.
+
+`/etc/instance-setup/baked`
+:   Written by `--offline`. Its presence makes the seed wait default to `0`.
 
 ## SEE ALSO
 
