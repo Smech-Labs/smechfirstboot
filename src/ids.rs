@@ -53,15 +53,8 @@ impl Allocator {
             next: FIRST_UID,
         };
         for (file, users) in [("etc/passwd", true), ("etc/group", false)] {
-            let Ok(text) = std::fs::read_to_string(root.join(file)) else {
-                continue;
-            };
-            for line in text.lines() {
-                let mut fields = line.split(':');
-                let name = fields.next().unwrap_or_default();
-                if let Some(id) = fields.nth(1).and_then(|s| s.parse().ok()) {
-                    a.record(users, name, id);
-                }
+            for (name, id) in colon_db(&root.join(file)) {
+                a.record(users, &name, id);
             }
         }
         a.read_userdb(&root.join("etc/userdb"));
@@ -143,6 +136,22 @@ impl Allocator {
         }
         None
     }
+}
+
+/// Name and id from each line of a passwd- or group-shaped file. A missing
+/// file or a malformed line contributes nothing.
+pub fn colon_db(path: &Path) -> Vec<(String, u32)> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let name = fields.next()?;
+            let id = fields.nth(1)?.parse().ok()?;
+            Some((name.to_string(), id))
+        })
+        .collect()
 }
 
 #[cfg(test)]

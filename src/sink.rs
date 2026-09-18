@@ -3,8 +3,8 @@
 //! Everything upstream of here is a pure transformation from seed bytes to a
 //! set of named credentials. This module writes them, and it takes its root as
 //! a parameter so the mapping layer is testable unprivileged against a temp
-//! tree and so M6 offline mode is the same code path pointed somewhere else --
-//! not a second implementation that can drift.
+//! tree. Offline mode shares the mapping and has its own sink, `offline.rs`:
+//! a credential store on a root that is not booted is lost at its first boot.
 //!
 //! `/run/credstore/` is the interface (PLAN.md 5.1). Stock systemd units
 //! already carry matching `ImportCredential=` lines, so nothing in the image
@@ -54,8 +54,7 @@ pub struct Sink {
 }
 
 impl Sink {
-    /// A sink rooted at `root`. `/` in production; a temp tree under test and
-    /// a staging directory in offline mode.
+    /// A sink rooted at `root`. `/` in production; a temp tree under test.
     pub fn new(root: &Path) -> Sink {
         Sink {
             credstore: root.join(CREDSTORE),
@@ -109,6 +108,12 @@ impl Sink {
                 }
                 Output::Tmpfiles(line) => tmpfiles.push_str(line),
                 Output::Command(argv) => commands.push(argv.clone()),
+                Output::File { path, .. } => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{path}: an offline output reached the live sink"),
+                    ));
+                }
             }
         }
 

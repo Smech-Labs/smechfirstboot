@@ -33,6 +33,24 @@ pub enum Output {
     /// string: these are built partly from seed-supplied text, and PLAN.md 4.2
     /// requires argv rather than a shell for exactly that reason.
     Command(Vec<String>),
+    /// A file written straight into the root. Offline mode only: there is no
+    /// boot for a `tmpfiles.extra` line to be applied on.
+    File {
+        path: String,
+        mode: u32,
+        user: String,
+        group: String,
+        content: String,
+    },
+}
+
+/// What the outputs are for: the running system's `/run`, or a target root
+/// that is not booted, where only persistent forms survive (`--offline`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Live,
+    Offline,
 }
 
 /// Everything a document maps to, plus whatever was skipped on the way.
@@ -40,11 +58,42 @@ pub enum Output {
 pub struct Mapped {
     pub outputs: Vec<Output>,
     pub warnings: Vec<String>,
+    target: Target,
 }
 
 impl Mapped {
     fn warn(&mut self, msg: String) {
         self.warnings.push(msg);
+    }
+
+    /// A file owned by root, in the form the target takes.
+    fn file(&self, path: &str, mode: &str, contents: &str) -> Result<Output, String> {
+        self.file_owned(path, mode, "root", "root", contents)
+    }
+
+    fn file_owned(
+        &self,
+        path: &str,
+        mode: &str,
+        user: &str,
+        group: &str,
+        contents: &str,
+    ) -> Result<Output, String> {
+        match self.target {
+            Target::Live => {
+                tmpfiles_file_line_owned(path, mode, user, group, contents).map(Output::Tmpfiles)
+            }
+            Target::Offline => {
+                check_file_fields(path, mode, user, group)?;
+                Ok(Output::File {
+                    path: path.to_string(),
+                    mode: u32::from_str_radix(mode, 8).map_err(|e| e.to_string())?,
+                    user: user.to_string(),
+                    group: group.to_string(),
+                    content: contents.to_string(),
+                })
+            }
+        }
     }
 }
 
@@ -76,9 +125,10 @@ fn reserve_seeded(
     alloc.reserve(id);
 }
 
-pub fn map(cfg: &CloudConfig, root: &Path) -> Mapped {
+pub fn map(cfg: &CloudConfig, root: &Path, target: Target) -> Mapped {
     let mut m = Mapped {
         warnings: cfg.warnings.clone(),
+        target,
         ..Mapped::default()
     };
 
@@ -152,6 +202,11 @@ fn map_users(
     }
 
     for (i, user) in cfg.users.iter().enumerate() {
+        if m.target == Target::Offline {
+            for key in &user.ignored {
+                m.warn(format!("users: {}: {key}: has no effect here", user.name));
+            }
+        }
         let existing = alloc.existing_user(&user.name);
         let Some(uid) = user.uid.or(existing).or_else(|| alloc.allocate()) else {
             m.warn(format!("users: {}: no free uid, skipped", user.name));
@@ -230,8 +285,8 @@ fn map_sudo(user: &User, m: &mut Mapped) {
         }
     }
 
-    match tmpfiles_file_line(&sudoers_path(&user.name), "0440", &body) {
-        Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+    match m.file(&sudoers_path(&user.name), "0440", &body) {
+        Ok(out) => m.outputs.push(out),
         Err(why) => m.warn(format!("sudo: {}: drop-in not written: {why}", user.name)),
     }
 }
@@ -244,9 +299,12 @@ fn map_hostname(cfg: &CloudConfig, m: &mut Mapped) {
     let Some(hostname) = &cfg.hostname else {
         return;
     };
-    match tmpfiles_file_line("/etc/hostname", "0644", &format!("{hostname}\n")) {
-        Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+    match m.file("/etc/hostname", "0644", &format!("{hostname}\n")) {
+        Ok(out) => m.outputs.push(out),
         Err(why) => m.warn(format!("hostname: not persisted: {why}")),
+    }
+    if m.target == Target::Offline {
+        return;
     }
     m.outputs.push(Output::Command(vec![
         "/usr/bin/hostnamectl".into(),
@@ -274,8 +332,8 @@ fn map_write_files(cfg: &CloudConfig, m: &mut Mapped) {
         // cloud-init's owner is "user:group"; a bare name means that user and
         // a group of the same name, which is what useradd would have made.
         let (user, group) = w.owner_parts();
-        match tmpfiles_file_line_owned(&w.path, &w.permissions, user, group, &w.content) {
-            Ok(line) => m.outputs.push(Output::Tmpfiles(line)),
+        match m.file_owned(&w.path, &w.permissions, user, group, &w.content) {
+            Ok(out) => m.outputs.push(out),
             Err(why) => m.warn(format!("write_files {}: not written: {why}", w.path)),
         }
     }
@@ -345,9 +403,9 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
         let anchor = match &repo.tuf_root {
             Some(content) => {
                 let path = repos::anchor_path(&repo.name);
-                match tmpfiles_file_line(&path, "0644", content) {
-                    Ok(line) => {
-                        m.outputs.push(Output::Tmpfiles(line));
+                match m.file(&path, "0644", content) {
+                    Ok(out) => {
+                        m.outputs.push(out);
                         Some(path)
                     }
                     Err(why) => {
@@ -363,9 +421,9 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
         };
 
         let dropin = repos::dropin_path(&repo.name, repo.priority);
-        match tmpfiles_file_line(&dropin, "0644", &repos::render(repo, anchor.as_deref())) {
-            Ok(line) => {
-                m.outputs.push(Output::Tmpfiles(line));
+        match m.file(&dropin, "0644", &repos::render(repo, anchor.as_deref())) {
+            Ok(out) => {
+                m.outputs.push(out);
                 written.push(&repo.name);
             }
             Err(why) => {
@@ -485,6 +543,7 @@ const TMPFILES_ARG_MAX: usize = 4095;
 /// `Err` carries a reason for the caller to warn with. Contents that do not
 /// fit are the caller's problem to report, because a line dropped here is a
 /// file that never appears, and PLAN.md 9 wants that loud.
+#[cfg(test)]
 fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> Result<String, String> {
     tmpfiles_file_line_owned(path, mode, "root", "root", contents)
 }
@@ -500,6 +559,21 @@ fn tmpfiles_file_line_owned(
     group: &str,
     contents: &str,
 ) -> Result<String, String> {
+    check_file_fields(path, mode, user, group)?;
+    let escaped = escape_tmpfiles(contents);
+    if escaped.len() > TMPFILES_ARG_MAX {
+        return Err(format!(
+            "{} bytes of content exceed the {TMPFILES_ARG_MAX}-byte tmpfiles argument limit",
+            escaped.len()
+        ));
+    }
+    Ok(format!("f+ {path} {mode} {user} {group} - {escaped}\n"))
+}
+
+/// The checks every file output passes, whichever form it takes. Offline has
+/// no tmpfiles line to break, but a mode, owner or path that live mode would
+/// refuse is refused there too, so the two modes accept the same seeds.
+fn check_file_fields(path: &str, mode: &str, user: &str, group: &str) -> Result<(), String> {
     // Everything before the argument is a whitespace-separated *field*, and
     // no escaping exists for those. The parser refuses a seed that would put
     // whitespace or a newline in one, and this is the same check at the point
@@ -521,15 +595,7 @@ fn tmpfiles_file_line_owned(
     if !cloud_config::is_octal_mode(mode) {
         return Err(format!("mode {mode:?} is not three or four octal digits"));
     }
-
-    let escaped = escape_tmpfiles(contents);
-    if escaped.len() > TMPFILES_ARG_MAX {
-        return Err(format!(
-            "{} bytes of content exceed the {TMPFILES_ARG_MAX}-byte tmpfiles argument limit",
-            escaped.len()
-        ));
-    }
-    Ok(format!("f+ {path} {mode} {user} {group} - {escaped}\n"))
+    Ok(())
 }
 
 /// Whether `s` can stand as one whitespace-separated field of a tmpfiles
@@ -573,6 +639,7 @@ mod tests {
         map(
             &CloudConfig::parse(s).expect("parse"),
             Path::new("/nonexistent"),
+            Target::Live,
         )
     }
 
@@ -653,7 +720,7 @@ mod tests {
         s.write("etc/userdb/op.group", br#"{"groupName":"op","gid":1000}"#);
         let cfg = CloudConfig::parse("users:\n  - name: new\n  - name: op\n    uid: 1000\n")
             .expect("parse");
-        let m = map(&cfg, s.dir());
+        let m = map(&cfg, s.dir(), Target::Live);
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
         let creds = credentials(&m);
         let op = creds
@@ -678,11 +745,11 @@ mod tests {
             "users:\n  - name: a\n    uid: 1000\n    gid: 1000\n  - name: b\n    gid: 100\n",
         )
         .expect("parse");
-        let m = map(&cfg, s.dir());
+        let m = map(&cfg, s.dir(), Target::Live);
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
 
         s.passwd("x:x:1000:1000::/:/bin/sh\n");
-        let m = map(&cfg, s.dir());
+        let m = map(&cfg, s.dir(), Target::Live);
         assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
         assert!(m.warnings[0].starts_with("uid 1000"), "{:?}", m.warnings);
     }
@@ -1146,6 +1213,66 @@ mod tests {
         assert_eq!(c[0], &vec!["/usr/bin/hostnamectl", "hostname", "web-01"]);
     }
 
+    fn map_offline(s: &str) -> Mapped {
+        map(
+            &CloudConfig::parse(s).expect("parse"),
+            Path::new("/nonexistent"),
+            Target::Offline,
+        )
+    }
+
+    fn files(m: &Mapped) -> Vec<(&str, u32, &str)> {
+        m.outputs
+            .iter()
+            .filter_map(|o| match o {
+                Output::File {
+                    path,
+                    mode,
+                    content,
+                    ..
+                } => Some((path.as_str(), *mode, content.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Offline there is no boot to apply a tmpfiles line or run hostnamectl
+    /// on: the file is the whole of it.
+    #[test]
+    fn offline_hostname_is_a_file_and_no_command() {
+        let m = map_offline("hostname: web-01\n");
+        assert!(tmpfiles(&m).is_empty());
+        assert!(commands(&m).is_empty());
+        assert_eq!(files(&m), vec![("/etc/hostname", 0o644, "web-01\n")]);
+    }
+
+    /// The 4095-byte ceiling is tmpfiles' (3.4), and offline writes no
+    /// tmpfiles line. The field checks still hold, so both modes refuse the
+    /// same seeds.
+    #[test]
+    fn offline_files_skip_the_tmpfiles_ceiling_but_not_the_field_checks() {
+        let big = "a".repeat(TMPFILES_ARG_MAX + 1);
+        let m = map_offline(&format!(
+            "write_files:\n  - path: /etc/big\n    content: {big}\n"
+        ));
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        assert_eq!(files(&m)[0].2, big);
+
+        let m = map_offline("write_files:\n  - path: /etc/x\n    content: x\n    owner: 'a b'\n");
+        assert!(files(&m).is_empty());
+    }
+
+    /// Live ignores these keys without a word; offline cannot, because each
+    /// asks for something the bake would then silently not do.
+    #[test]
+    fn offline_reports_keys_live_mode_ignores() {
+        let seed = "users:\n  - name: op\n    no_create_home: true\n";
+        assert!(map_str(seed).warnings.is_empty());
+        let m = map_offline(seed);
+        assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
+        assert!(m.warnings[0].contains("no_create_home"), "{:?}", m.warnings);
+    }
+
     /// Never a shell string: the hostname comes from an unauthenticated seed.
     #[test]
     fn a_hostname_with_shell_metacharacters_stays_one_argv_element() {
@@ -1239,7 +1366,7 @@ mod tests {
         .expect("write");
 
         let cfg = CloudConfig::parse("users:\n  - name: op\n    uid: 1000\n").expect("parse");
-        let m = map(&cfg, &s.0);
+        let m = map(&cfg, &s.0, Target::Live);
         assert!(
             m.warnings
                 .iter()

@@ -20,11 +20,20 @@ instance-setup reads a cloud config-drive and writes systemd credentials
 USAGE:
     instance-setup [--root DIR] [SEED SOURCE]
     instance-setup --dump [SEED SOURCE]
+    instance-setup --offline --root DIR -u FILE
 
 MODES:
     (default)   Read the seed, write credentials and generated units.
     --dump      Parse the seed and print what would be written. Touches
                 nothing. Needs no privileges beyond reading the seed.
+    --offline   Bake the seed into the root at DIR, which is not booted:
+                userdb records, memberships and the home directory, sudoers,
+                /etc/hostname -- what the first boot would have persisted.
+                Needs --root and an explicit seed (-u or
+                --openstack-config-drive); never reads the host's accounts
+                or searches for a seed device. Anything the seed carries that
+                cannot be baked fails the run with nothing written. Exits 0
+                only when all of it was baked. Needs root for ownership.
 
 SEED SOURCE:
     --openstack-config-drive PATH
@@ -37,10 +46,9 @@ SEED SOURCE:
                 Read meta_data.json from FILE instead of from a seed device.
 
 OPTIONS:
-    --root DIR        Write the credential tree under DIR instead of /. The
-                      sink takes its root as a parameter so the mapping layer
-                      is testable unprivileged; M6 offline mode is the same
-                      switch pointed at a staging tree.
+    --root DIR        Write under DIR instead of /. The sink takes its root
+                      as a parameter so the mapping layer is testable
+                      unprivileged. With --offline, the target to bake.
     --no-network      Use local datasources only. Accepted and currently a
                       no-op: every datasource there is today is local, so it is
                       already true. The pre-network unit passes it so that it
@@ -112,6 +120,8 @@ pub struct Args {
     /// How long to wait for a seed device to appear. `None` means the built-in
     /// default; zero means do not wait at all.
     pub seed_timeout: Option<std::time::Duration>,
+    /// `--offline`: bake the seed into `root` instead of provisioning `/`.
+    pub offline: bool,
 }
 
 impl Args {
@@ -129,6 +139,7 @@ impl Args {
         let mut seed = SeedSource::default();
         let mut no_network = false;
         let mut seed_timeout = None;
+        let mut offline = false;
 
         // from_args, not from_iter: the latter treats the first element as the
         // program name and drops it.
@@ -149,6 +160,7 @@ impl Args {
                     seed.metadata_file = Some(parser.value()?.into());
                 }
                 Long("no-network") => no_network = true,
+                Long("offline") => offline = true,
                 Long("seed-timeout") => {
                     let secs: u64 = parser.value()?.parse()?;
                     seed_timeout = Some(std::time::Duration::from_secs(secs));
@@ -159,12 +171,30 @@ impl Args {
             }
         }
 
+        if offline && !matches!(mode, Mode::Help | Mode::Version) {
+            // Like boot-manager --offline: never fall back to the host. No
+            // implicit root, and no label search for a seed device.
+            if mode != Mode::Run {
+                return Err("--offline cannot be combined with another mode".into());
+            }
+            if root.is_none() {
+                return Err("--offline needs --root DIR".into());
+            }
+            if seed.user_data_file.is_none() && seed.config_drive.is_none() {
+                return Err(
+                    "--offline needs an explicit seed: -u FILE or --openstack-config-drive PATH"
+                        .into(),
+                );
+            }
+        }
+
         Ok(Args {
             mode,
             root: root.unwrap_or_else(|| PathBuf::from("/")),
             seed,
             no_network,
             seed_timeout,
+            offline,
         })
     }
 }
@@ -261,6 +291,43 @@ mod tests {
     #[test]
     fn a_non_numeric_seed_timeout_is_an_error() {
         assert!(Args::from(["--seed-timeout", "soon"]).is_err());
+    }
+
+    #[test]
+    fn offline_takes_a_root_and_an_explicit_seed() {
+        let a = parse(&["--offline", "--root", "/mnt", "-u", "/seed/user-data"]);
+        assert!(a.offline);
+        assert_eq!(a.mode, Mode::Run);
+        assert_eq!(a.root, PathBuf::from("/mnt"));
+        let a = parse(&[
+            "--offline",
+            "--root",
+            "/mnt",
+            "--openstack-config-drive",
+            "/d",
+        ]);
+        assert!(a.offline);
+        assert!(!parse(&[]).offline);
+    }
+
+    /// No implicit `/`, and no label search on the host: either would bake
+    /// the host's state, or the host's seed device, into somebody's disk.
+    #[test]
+    fn offline_refuses_to_fall_back_to_the_host() {
+        assert!(Args::from(["--offline", "-u", "/ud"]).is_err());
+        assert!(Args::from(["--offline", "--root", "/mnt"]).is_err());
+        assert!(
+            Args::from([
+                "--offline",
+                "--root",
+                "/mnt",
+                "--openstack-metadata-file",
+                "/m"
+            ])
+            .is_err()
+        );
+        assert!(Args::from(["--offline", "--root", "/mnt", "-u", "/ud", "--dump"]).is_err());
+        assert_eq!(parse(&["--offline", "--help"]).mode, Mode::Help);
     }
 
     #[test]

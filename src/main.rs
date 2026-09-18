@@ -18,6 +18,7 @@ mod ids;
 mod interpret;
 mod map;
 mod mount;
+mod offline;
 mod repos;
 mod sink;
 #[cfg(test)]
@@ -116,6 +117,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
         },
 
+        Mode::Run if args.offline => bake(&args),
         Mode::Run => provision(&args),
     }
 }
@@ -271,7 +273,7 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 
     let cfg = interpret::cloud_config::CloudConfig::parse(&text)?;
-    let mapped = map::map(&cfg, &args.root);
+    let mapped = map::map(&cfg, &args.root, map::Target::Live);
 
     for w in &mapped.warnings {
         eprintln!("<4>instance-setup: {w}");
@@ -286,6 +288,53 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
         written.len(),
         mapped.warnings.len()
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--offline`: bake the seed into the root's persistent state.
+///
+/// The opposite discipline to [`provision`]: nothing here is "boot anyway".
+/// The caller is an installer, and an install that exits 0 without the
+/// account it was asked for is the failure this mode exists to remove -- so
+/// anything that cannot be baked fails the run, before anything is written.
+fn bake(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if !args.root.is_dir() {
+        return Err(format!("--root {}: not a directory", args.root.display()).into());
+    }
+    let (mut seed, held) = acquire_seed(args)?.ok_or("no seed found")?;
+    let user_data = seed.user_data.take();
+    let network_config = seed.network_config.take();
+    if let Some(held) = held {
+        held.unmount()?;
+    }
+
+    if network_config.is_some() {
+        return Err("network-config cannot be baked offline".into());
+    }
+    let user_data = user_data.ok_or("seed carries no user-data, nothing to bake")?;
+    let text =
+        String::from_utf8(user_data).map_err(|_| "user-data is not valid UTF-8".to_string())?;
+    if text.starts_with("#!") {
+        return Err("script user-data needs a boot to run on, cannot bake it".into());
+    }
+
+    let cfg = interpret::cloud_config::CloudConfig::parse(&text)?;
+    let mapped = map::map(&cfg, &args.root, map::Target::Offline);
+    if !mapped.warnings.is_empty() {
+        for w in &mapped.warnings {
+            eprintln!("instance-setup: {w}");
+        }
+        return Err(format!(
+            "{} part(s) of the seed cannot be baked, nothing written",
+            mapped.warnings.len()
+        )
+        .into());
+    }
+
+    let written = offline::Baker::new(&args.root).apply(&mapped.outputs)?;
+    for p in &written {
+        eprintln!("instance-setup: wrote {}", p.display());
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -372,6 +421,7 @@ mod tests {
             seed: args::SeedSource::default(),
             no_network: false,
             seed_timeout: None,
+            offline: false,
         }
     }
 
@@ -444,6 +494,77 @@ mod tests {
                 .expect("read");
         assert!(body.contains(PROBE_MARKER), "{body}");
         assert!(body.starts_with("f "), "{body}");
+    }
+
+    fn offline_args(root: &Path, user_data: PathBuf) -> Args {
+        let mut a = args_at(root);
+        a.offline = true;
+        a.seed.user_data_file = Some(user_data);
+        a
+    }
+
+    /// An installer reads the exit code, so a seed that cannot be baked in
+    /// full is an error, and the root is left as it was.
+    #[test]
+    fn bake_refuses_what_it_cannot_bake_and_writes_nothing() {
+        let s = Scratch::new("bakefail");
+        s.write("root/etc/group", b"wheel:x:10:\n");
+        for (i, seed) in [
+            "#cloud-config\nusers:\n  - name: op\nruncmd:\n  - [ls]\n",
+            "#!/bin/sh\ntrue\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let ud = format!("ud{i}");
+            s.write(&ud, seed.as_bytes());
+            let err = bake(&offline_args(&s.path("root"), s.path(&ud))).expect_err(seed);
+            assert!(!err.to_string().is_empty());
+            assert!(!s.path("root/etc/userdb").exists(), "{seed}");
+            assert!(!s.path("root").join(offline::BAKED_MARKER).exists());
+        }
+    }
+
+    /// network-config is still unmapped (M9); live mode ignores it, offline
+    /// cannot pretend it was applied.
+    #[test]
+    fn bake_refuses_a_seed_with_network_config() {
+        let s = Scratch::new("bakenet");
+        std::fs::create_dir_all(s.path("root")).expect("root");
+        s.write("drive/user-data", b"#cloud-config\nhostname: x\n");
+        s.write("drive/meta-data", b"instance-id: x\n");
+        s.write("drive/network-config", b"version: 2\n");
+        let mut a = args_at(&s.path("root"));
+        a.offline = true;
+        a.seed.config_drive = Some(s.path("drive"));
+        assert!(bake(&a).is_err());
+    }
+
+    #[test]
+    fn bake_refuses_a_root_that_is_not_there() {
+        let s = Scratch::new("bakenoroot");
+        s.write("ud", b"#cloud-config\n");
+        assert!(bake(&offline_args(&s.path("missing"), s.path("ud"))).is_err());
+    }
+
+    /// End to end with the real chown, as this process's own ids.
+    #[test]
+    fn bake_writes_the_account_and_the_marker() {
+        let s = Scratch::new("bakeok");
+        std::fs::create_dir_all(s.path("root")).expect("root");
+        let (uid, gid) = (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        );
+        s.write(
+            "ud",
+            format!("#cloud-config\nusers:\n  - name: op\n    uid: {uid}\n    gid: {gid}\n")
+                .as_bytes(),
+        );
+        let code = bake(&offline_args(&s.path("root"), s.path("ud"))).expect("bake");
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        assert!(s.path("root/etc/userdb/op.user").is_file());
+        assert!(s.path("root").join(offline::BAKED_MARKER).is_file());
     }
 
     /// --user-data-file must be honoured before the label search. It was

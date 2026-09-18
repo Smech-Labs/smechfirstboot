@@ -93,6 +93,9 @@ pub struct User {
     /// as `ucd` did (`docs/cloud-config.5.md:185`).
     pub sudo: Vec<String>,
     pub system: bool,
+    /// Keys accepted without effect, as the seed spelled them. Live mode
+    /// ignores them; offline mode refuses a seed that carries any.
+    pub ignored: Vec<String>,
 }
 
 impl Default for User {
@@ -114,6 +117,7 @@ impl Default for User {
             ssh_authorized_keys: Vec::new(),
             sudo: Vec::new(),
             system: false,
+            ignored: Vec::new(),
         }
     }
 }
@@ -333,7 +337,7 @@ impl CloudConfig {
                 // are valid cloud-config, and warning per user per key would
                 // bury the warnings that matter.
                 "no-create-home" | "no-user-group" | "no-log-init" | "inactive" | "expiredate"
-                | "ssh-import-id" | "selinux-user" => {}
+                | "ssh-import-id" | "selinux-user" => u.ignored.push(key.to_string()),
                 _ => return Err(format!("unknown key {key:?}")),
             }
         }
