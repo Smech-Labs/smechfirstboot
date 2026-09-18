@@ -146,7 +146,7 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
         return acquire_from(explicit, &args.root).map(Some);
     }
 
-    let timeout = args.seed_timeout.unwrap_or(SEED_WAIT_DEFAULT);
+    let timeout = seed_wait(args);
     let start = Instant::now();
     let mut waited = false;
     let labels: Vec<&str> = Layout::ALL.iter().map(|l| l.label()).collect();
@@ -183,6 +183,17 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
         }
         waited = true;
         std::thread::sleep(SEED_POLL);
+    }
+}
+
+/// How long to look for a seed device. A root baked with `--offline` carries
+/// its accounts already, so it looks once instead of paying the wait on every
+/// boot: a seed attached from the start is still found, a late one is not.
+fn seed_wait(args: &Args) -> Duration {
+    match args.seed_timeout {
+        Some(t) => t,
+        None if args.root.join(offline::BAKED_MARKER).exists() => Duration::ZERO,
+        None => SEED_WAIT_DEFAULT,
     }
 }
 
@@ -565,6 +576,17 @@ mod tests {
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
         assert!(s.path("root/etc/userdb/op.user").is_file());
         assert!(s.path("root").join(offline::BAKED_MARKER).is_file());
+    }
+
+    #[test]
+    fn a_baked_root_does_not_wait_for_a_seed_device() {
+        let s = Scratch::new("waitbaked");
+        let mut a = args_at(s.dir());
+        assert_eq!(seed_wait(&a), SEED_WAIT_DEFAULT);
+        s.write(offline::BAKED_MARKER, b"instance-setup\n");
+        assert_eq!(seed_wait(&a), Duration::ZERO);
+        a.seed_timeout = Some(Duration::from_secs(3));
+        assert_eq!(seed_wait(&a), Duration::from_secs(3), "explicit wins");
     }
 
     /// --user-data-file must be honoured before the label search. It was

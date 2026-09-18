@@ -54,7 +54,8 @@ OPTIONS:
                       already true. The pre-network unit passes it so that it
                       stays true when IMDS lands (M8), rather than the unit
                       needing an edit then.
-    --seed-timeout N  Seconds to wait for a seed device to appear (default 5).
+    --seed-timeout N  Seconds to wait for a seed device to appear (default 5,
+                      or 0 on a root baked with --offline, which looks once).
                       local-fs.target is not ordered after udev finishes
                       coldplug, so a seed on a slow-to-appear device can be
                       missed without this. 0 disables the wait, for images that
