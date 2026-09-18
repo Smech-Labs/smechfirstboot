@@ -101,8 +101,10 @@ fn reserve_seeded_ids(cfg: &CloudConfig, alloc: &mut Allocator, m: &mut Mapped) 
         if let Some(uid) = u.uid {
             reserve_seeded(alloc, uid, "uid", &u.name, &mut m.warnings);
         }
+        // A user's gid names its primary group, so finding it already in use
+        // is the point, not a collision.
         if let Some(gid) = u.gid {
-            reserve_seeded(alloc, gid, "gid", &u.name, &mut m.warnings);
+            alloc.reserve(gid);
         }
     }
     for g in &cfg.groups {
@@ -666,6 +668,23 @@ mod tests {
             .1;
         assert!(op.contains("\"gid\": 1000"), "{op}");
         assert!(new.contains("\"uid\": 1001"), "{new}");
+    }
+
+    #[test]
+    fn a_user_gid_naming_a_group_in_use_is_not_a_collision() {
+        let s = crate::testutil::Scratch::new("usergid");
+        s.group("users:x:100:\n");
+        let cfg = CloudConfig::parse(
+            "users:\n  - name: a\n    uid: 1000\n    gid: 1000\n  - name: b\n    gid: 100\n",
+        )
+        .expect("parse");
+        let m = map(&cfg, s.dir());
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+
+        s.passwd("x:x:1000:1000::/:/bin/sh\n");
+        let m = map(&cfg, s.dir());
+        assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
+        assert!(m.warnings[0].starts_with("uid 1000"), "{:?}", m.warnings);
     }
 
     /// A user naming a group the seed also defines shares that group's gid
