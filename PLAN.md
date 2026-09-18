@@ -2,7 +2,7 @@
 
 Status: implementing. M0 through M3 are done and proven on a real boot; M7's
 docs are done. M4 is partially done: `repos` landed 2026-08-13, the rest of
-the tranche has not. See STATUS.toml for the current position and section 8
+the tranche has not. M6 is implemented (2026-09-17) and awaits its real boot. See STATUS.toml for the current position and section 8
 for what each milestone means.
 
 This document began as the brief for the agent that builds it, and parts of it
@@ -295,7 +295,8 @@ image.
 - Every keyword in the table above, including `repos` (4.6), which has no
   `ucd` ancestor.
 - Emitting credentials, and generating units for the command keywords.
-- An offline mode so the composition layer can bake a seed at image build time.
+- An offline mode so the composition layer can bake a seed at image build time
+  (M6, `--offline`).
 
 ### 4.2 `packages` and `package_upgrade` -- in scope, via `pkg`
 
@@ -836,12 +837,28 @@ do not fail the boot on it.
 
 ### M6 -- offline mode
 
+**Implemented 2026-09-17; not yet proven on a real boot.** Design and findings:
+`docs/DESIGN.md` section 11.
+
 `--offline` / `--root <dir>`: read a seed, write the credential tree into a
 directory instead of the live `/run`, so `compose-disk` can bake a seed at
 image build time. `boot-manager`'s `--offline`/`--usr` are the model, including
 the discipline that offline mode refuses to fall back to host state.
 
+**Corrected in the implementation:** "write the credential tree" was wrong.
+The tree is `/run/credstore`, a tmpfs on the installed system, lost at its first
+boot. Offline mode writes the persistent end state instead -- the
+`/etc/userdb` drop-ins, memberships and home directory
+`userdbctl load-credentials` would have left, the sudoers drop-in,
+`/etc/hostname` -- and refuses any seed that carries something with no
+persistent form, rather than skipping it. The interface compose-disk calls is
+`instance-setup --offline --root <dir> -u <user-data>`; exit 0 means all of the
+seed was baked. A baked root carries `/etc/instance-setup/baked`, which turns
+the per-boot seed wait off.
+
 Deliverable: a composed image booting provisioned with no seed device attached.
+Still owed: that boot, with a live-install seed, logging in as the account and
+escalating with `sudo`.
 
 ### M7 -- docs, man pages, packaging
 

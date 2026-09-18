@@ -36,9 +36,10 @@ Four stages, four modules, each independently testable:
 
 The sink is the only stage that touches the system, and it takes its root as a
 parameter (`--root`). So the mapping layer is testable unprivileged against a
-temp tree, and M6 offline mode is the same switch pointed at a staging
-directory rather than a separate code path. Only `mount.rs` needs privilege,
-which is why it stays thin.
+temp tree. M6 offline mode shares the datasource, interpreter and mapping, and
+has a sink of its own (section 11): the credential store is not a form that
+survives into an installed system. Only `mount.rs` needs privilege, which is
+why it stays thin.
 
 The keyword-to-credential mapping is data, not code (PLAN.md 4.5). A new
 keyword should be a table entry plus a test.
@@ -301,8 +302,9 @@ stricter than the code.
 `datasource.rs` is a function of a directory tree and needs no privilege;
 `mount.rs` is the only thing that does, and stays thin for exactly that reason.
 The split pays for itself immediately: `--openstack-config-drive` accepts an
-already-unpacked directory for free, which is the path M6 offline mode needs,
-so that will be the same code rather than a second implementation.
+already-unpacked directory for free, which is one of the two seed sources M6
+offline mode accepts, so it is the same code rather than a second
+implementation.
 
 Verified on a booting VM with a real seed attached as a second virtio disk, not
 only in the unit tests:
@@ -415,6 +417,13 @@ seed wins, otherwise upward from 1000 in seed order, skipping anything
 makes the assignment a function of the seed plus the image, so the same seed
 produces the same uid on every boot -- which matters because `/home` outlives
 `/run` and ownership is by number.
+
+Since M6 the allocator also reads the records in `/etc/userdb`, and an account
+or group the target already defines by name keeps its id. The two only work
+together: counting the drop-ins alone would make the next boot skip the
+account's own uid and allocate a fresh one, which load-credentials refuses
+("already exists with UID 1000 instead of 1001"); not counting them hands a
+new seed account a uid an earlier one owns.
 
 A user also needs the group its gid points at to exist, so a user with no
 `primary-group` gets a private group at the same number, as `useradd` does.
@@ -576,9 +585,10 @@ Two independent mitigations, and this project should not rely on either alone:
 
 The cost is real and falls on the *seedless* boot, which pays the full timeout:
 boot-to-report went from about 4s to about 9s in the VM. An image that never
-carries a seed -- M6 offline provisioning, or a dogfood VM using SMBIOS
-credentials -- should set `--seed-timeout 0` in the unit rather than pay it
-every boot.
+carries a seed -- a dogfood VM using SMBIOS credentials, say -- should set
+`--seed-timeout 0` in the unit rather than pay it every boot. A root baked by
+M6 offline mode gets that without a unit edit: `/etc/instance-setup/baked`
+makes the default 0 (section 11.4).
 
 Verified on a real CD-ROM attachment, which matters because every earlier VM
 test attached the seed as `if=virtio` and so exercised `virtio_blk`, never
@@ -623,7 +633,115 @@ and it is the only thing that would catch a fragment re-sync carrying
 `# CONFIG_ISO9660_FS is not set`.
 
 
-## 11. Open
+## 11. Offline mode (M6)
+
+`instance-setup --offline --root DIR -u FILE` (or `--openstack-config-drive`)
+bakes a seed into a mounted target root. The case that drove it: the
+live-install GUI left a 16 MiB `cidata` partition on every installed disk, and
+the account existed only as long as that partition did, re-read from it into
+`/run/credstore` on every boot. compose-disk now runs this against the target
+instead, and leaves no seed partition.
+
+### 11.1 The persistent form, not the credential tree
+
+PLAN.md M6 said to write the credential tree into the root. That tree is
+`/run/credstore`, a tmpfs on the installed system: it would be gone by the
+first boot. So offline mode writes what the first boot would have *left
+behind* from those credentials, and has its own sink (`offline.rs`) rather
+than pointing the live one at a staging directory.
+
+What `userdbctl load-credentials` persists was read from its source
+(systemd 261, `src/userdb/userdbctl.c`) and then observed: run in a private
+mount namespace over an overlay of `/etc` and a tmpfs `/home`, with a
+credential shaped like the live-install seed's.
+
+```
+-rw-r--r--  tuser.user              {"userName":..,"uid":1500,..,"memberOf":[..]}
+-rw-------  tuser.user-privileged   {"privileged":{"hashedPassword":[..]}}
+lrwxrwxrwx  1500.user            -> tuser.user
+lrwxrwxrwx  1500.user-privileged -> tuser.user-privileged
+-rw-r--r--  tuser.group             {"groupName":"tuser","gid":1500,..}
+lrwxrwxrwx  1500.group           -> tuser.group
+-rw-r--r--  tuser:wheel.membership  {}     (one per memberOf entry)
+drwx------  /home/tuser  1500:1500, /etc/skel copied in, owned the same
+```
+
+Offline mode writes the same files with the same modes. The records are the
+credential with its `privileged` object moved to the `-privileged` file,
+compact JSON plus a newline, as load-credentials formats them; only key order
+differs (serde_json sorts). A group record's members get membership files the
+same way.
+
+The home directory is load-credentials' too, not a separate decision: for a
+`regular` disposition it creates `homeDirectory` (default `/home/<name>`),
+parents 0755, the directory 0700, owned by the account, and merges
+`skeletonDirectory` (default `/etc/skel`) into it. With no credential on the
+installed system there is no load-credentials run to do it, and a home created
+at login (pam_mkhomedir) is not something this project can assume of the
+image. So offline mode does it at bake time. compose-disk mounts the `@home` subvolume over the target's `/home`
+before it runs this, so the directory lands where the booted system finds it.
+
+`sudo` and `hostname` were already persistent: the live path writes them
+through `tmpfiles.extra` into `/etc`. Offline writes the same files directly,
+which also drops the 4095-byte `tmpfiles.extra` ceiling (PLAN.md 3.4) for this
+mode. The `hostnamectl` command only applies the name to a running system and
+is not emitted. `visudo -c` still validates the sudoers body; it is looked for
+in `/usr/sbin` as well as `PATH`, since an unprivileged `PATH` lacks sbin and
+every check had been reporting "not validated" from such shells.
+
+### 11.2 Membership in `/etc/group` groups works through userdb
+
+`wheel`, `video`, `audio` and `input` are defined in `/etc/group`, not in
+userdb. A `<user>:wheel.membership` record still takes effect:
+`_nss_systemd_initgroups_dyn` resolves each membership's group name with NSS
+included ("The group might be defined via traditional NSS only"), so the gid
+comes from `/etc/group`. Verified, not assumed: in the namespace above, with
+the userdb multiplexer bypassed so the in-process drop-in reader was used,
+`setpriv --init-groups id` as the new account gave
+`groups=1500(tuser),10(wheel),39(video),63(audio),104(input)`, and the same
+for a root baked by `--offline` itself. Section 8's first real boot had shown
+the same for `wheel`.
+
+A membership naming a group nothing defines is dropped by that same code
+without a word, so offline mode refuses it: the group must be in the target's
+`/etc/group`, `/etc/userdb`, the seed, or a `sysusers.d` `g`/`u` line (created
+on the first boot, before any login).
+
+### 11.3 Refuse rather than skip
+
+The live path is "fail loud, boot anyway": a warning and a skip, and the rest
+of the seed still lands. Offline mode's caller is an installer reading an exit
+code, and an install that exits 0 without the account it was asked for is the
+failure it exists to remove. So every mapping warning is fatal, and so is
+anything with no persistent form: an unimplemented keyword, `runcmd` and the
+other first-boot commands, script user-data, `network-config`, and the user
+keys live mode accepts without effect (`no_create_home` and the rest). So is an
+account already in the target's `/etc/passwd` -- nss-files answers first, and
+the record with its password would never be read -- and an owner that cannot
+be set because the run is not root. All of it is checked before the first
+write, so a refusal leaves the root as it was.
+
+It never falls back to the host, as `boot-manager --offline` does not: `--root`
+is required, the seed must be named explicitly, ids come from the target's
+`/etc/passwd`, `/etc/group` and `/etc/userdb` only, and a path that crosses a
+symlink in the target is refused, since an absolute link resolves against the
+host.
+
+### 11.4 No seed wait on a baked root
+
+The pre-network unit still runs on every boot of the installed system, and
+with the default `--seed-timeout` it would spend five seconds looking for a
+seed partition that was deliberately not left behind (section 9). Offline mode
+writes `/etc/instance-setup/baked` last, and a run with no explicit
+`--seed-timeout` takes it to mean 0: one look under `/dev/disk/by-label`. A
+seed attached from the start is still found and used; one that appears late is
+missed, which is the trade `--seed-timeout 0` already makes. A marker the
+binary reads, rather than a unit drop-in written by offline mode, because a
+drop-in would have to restate `ExecStart=` and would go stale the day the
+packaged unit's command line changes.
+
+
+## 12. Open
 
 - **Kernel:** `CONFIG_ISO9660_FS`/`CONFIG_VFAT_FS` are confirmed `=y` (section
   10). Still worth doing: promote `CONFIG_CDROM`/`CONFIG_BLK_DEV_SR` and their
