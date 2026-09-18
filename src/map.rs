@@ -67,7 +67,8 @@ fn reserve_seeded(
     whose: &str,
     warnings: &mut Vec<String>,
 ) {
-    if alloc.is_taken(id) {
+    let own = alloc.existing_user(whose) == Some(id) || alloc.existing_group(whose) == Some(id);
+    if alloc.is_taken(id) && !own {
         warnings.push(format!(
             "{what} {id} requested for {whose} is already in use on this image"
         ));
@@ -120,7 +121,8 @@ fn map_groups<'a>(
 ) -> BTreeMap<&'a str, u32> {
     let mut group_gids = BTreeMap::new();
     for g in &cfg.groups {
-        let Some(gid) = g.gid.or_else(|| alloc.allocate()) else {
+        let existing = alloc.existing_group(&g.name);
+        let Some(gid) = g.gid.or(existing).or_else(|| alloc.allocate()) else {
             m.warn(format!("groups: {}: no free gid, skipped", g.name));
             continue;
         };
@@ -148,7 +150,8 @@ fn map_users(
     }
 
     for (i, user) in cfg.users.iter().enumerate() {
-        let Some(uid) = user.uid.or_else(|| alloc.allocate()) else {
+        let existing = alloc.existing_user(&user.name);
+        let Some(uid) = user.uid.or(existing).or_else(|| alloc.allocate()) else {
             m.warn(format!("users: {}: no free uid, skipped", user.name));
             continue;
         };
@@ -166,12 +169,13 @@ fn map_users(
             None => {
                 // A user with no group is a record systemd will load and
                 // nothing can own a file as. Emit the group its gid points at.
-                alloc.reserve(uid);
+                let gid = alloc.existing_group(&user.name).unwrap_or(uid);
+                alloc.reserve(gid);
                 m.outputs.push(Output::Credential {
                     name: userdb::group_credential(&user.name),
-                    value: userdb::group_record(&user.name, uid, &[]),
+                    value: userdb::group_record(&user.name, gid, &[]),
                 });
-                uid
+                gid
             }
         };
 
@@ -623,6 +627,36 @@ mod tests {
         assert!(a.contains("\"uid\": 1000"), "{a}");
         // b must not collide with a's explicit 1000.
         assert!(!b.contains("\"uid\": 1000"), "{b}");
+    }
+
+    /// A second run over a root that already carries the account -- the next
+    /// boot after load-credentials, or a re-bake -- produces the same ids, and
+    /// a new account does not take the old one's.
+    #[test]
+    fn an_account_the_target_already_has_keeps_its_ids() {
+        let s = crate::testutil::Scratch::new("rerun");
+        s.write(
+            "etc/userdb/op.user",
+            br#"{"userName":"op","uid":1000,"gid":1000}"#,
+        );
+        s.write("etc/userdb/op.group", br#"{"groupName":"op","gid":1000}"#);
+        let cfg = CloudConfig::parse("users:\n  - name: new\n  - name: op\n    uid: 1000\n")
+            .expect("parse");
+        let m = map(&cfg, s.dir());
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        let creds = credentials(&m);
+        let op = creds
+            .iter()
+            .find(|c| c.0 == "userdb.user.op")
+            .expect("op")
+            .1;
+        let new = creds
+            .iter()
+            .find(|c| c.0 == "userdb.user.new")
+            .expect("new")
+            .1;
+        assert!(op.contains("\"gid\": 1000"), "{op}");
+        assert!(new.contains("\"uid\": 1001"), "{new}");
     }
 
     /// A user naming a group the seed also defines shares that group's gid

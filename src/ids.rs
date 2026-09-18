@@ -9,15 +9,18 @@
 //! policy is the least surprising one available:
 //!
 //! - an explicit `uid`/`gid` in the seed always wins;
+//! - otherwise an account the target already defines keeps its own id, so a
+//!   second run over the same seed produces the records the first one did;
 //! - otherwise allocate upward from 1000, in the order users appear in the
-//!   seed, skipping anything `/etc/passwd` or `/etc/group` already uses.
+//!   seed, skipping anything `/etc/passwd`, `/etc/group` or an `/etc/userdb`
+//!   drop-in already uses.
 //!
 //! That is what `useradd` does, and it makes the assignment a function of the
 //! seed plus the image -- so the same seed on the same image produces the same
 //! uid on every boot, which matters because `/home` outlives `/run` and file
 //! ownership is by number.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Where allocation starts. Below this is the system range, which belongs to
@@ -30,6 +33,8 @@ const LAST_UID: u32 = 60000;
 
 pub struct Allocator {
     taken: BTreeSet<u32>,
+    users: BTreeMap<String, u32>,
+    groups: BTreeMap<String, u32>,
     next: u32,
 }
 
@@ -41,21 +46,78 @@ impl Allocator {
     /// the locked-root posture this exists to serve, and refusing to provision
     /// over it would be backwards.
     pub fn new(root: &Path) -> Allocator {
-        let mut taken = BTreeSet::new();
-        for (file, field) in [("etc/passwd", 2), ("etc/group", 2)] {
+        let mut a = Allocator {
+            taken: BTreeSet::new(),
+            users: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            next: FIRST_UID,
+        };
+        for (file, users) in [("etc/passwd", true), ("etc/group", false)] {
             let Ok(text) = std::fs::read_to_string(root.join(file)) else {
                 continue;
             };
             for line in text.lines() {
-                if let Some(id) = line.split(':').nth(field).and_then(|s| s.parse().ok()) {
-                    taken.insert(id);
+                let mut fields = line.split(':');
+                let name = fields.next().unwrap_or_default();
+                if let Some(id) = fields.nth(1).and_then(|s| s.parse().ok()) {
+                    a.record(users, name, id);
                 }
             }
         }
-        Allocator {
-            taken,
-            next: FIRST_UID,
+        a.read_userdb(&root.join("etc/userdb"));
+        a
+    }
+
+    /// Records `userdbctl load-credentials` persisted on an earlier boot, or
+    /// that offline mode baked. Missing them would hand their uid to someone
+    /// else, and load-credentials refuses a record whose uid is taken.
+    fn read_userdb(&mut self, dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let (users, name_key, id_key) = match path.extension().and_then(|e| e.to_str()) {
+                Some("user") => (true, "userName", "uid"),
+                Some("group") => (false, "groupName", "gid"),
+                _ => continue,
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let id = |key: &str| v[key].as_u64().and_then(|n| u32::try_from(n).ok());
+            if let (Some(name), Some(n)) = (v[name_key].as_str(), id(id_key)) {
+                self.record(users, name, n);
+            }
+            if let Some(gid) = id("gid").filter(|_| users) {
+                self.taken.insert(gid);
+            }
         }
+    }
+
+    fn record(&mut self, user: bool, name: &str, id: u32) {
+        self.taken.insert(id);
+        if !name.is_empty() {
+            let map = if user {
+                &mut self.users
+            } else {
+                &mut self.groups
+            };
+            map.entry(name.to_string()).or_insert(id);
+        }
+    }
+
+    /// The uid the target already gives an account of this name.
+    pub fn existing_user(&self, name: &str) -> Option<u32> {
+        self.users.get(name).copied()
+    }
+
+    /// The gid the target already gives a group of this name.
+    pub fn existing_group(&self, name: &str) -> Option<u32> {
+        self.groups.get(name).copied()
     }
 
     /// Reserve `id` so nothing else is handed it. Used for seed-supplied ids.
@@ -142,6 +204,39 @@ mod tests {
         s.passwd("garbage\n::\nx:y:notanumber:z\nok:x:1000:1000::/:/bin/sh\n\n");
         let mut a = Allocator::new(&s.0);
         assert_eq!(a.allocate(), Some(1001));
+    }
+
+    /// An earlier boot's load-credentials, or an offline bake, left records in
+    /// /etc/userdb. Their ids are taken, and their names keep them.
+    #[test]
+    fn userdb_drop_ins_are_counted_and_keep_their_ids() {
+        let s = Scratch::new("userdb");
+        s.write(
+            "etc/userdb/sofar.user",
+            br#"{"userName":"sofar","uid":1000,"gid":1000}"#,
+        );
+        s.write(
+            "etc/userdb/devs.group",
+            br#"{"groupName":"devs","gid":1001}"#,
+        );
+        s.write("etc/userdb/sofar:wheel.membership", b"{}\n");
+        s.write("etc/userdb/broken.user", b"not json");
+        let mut a = Allocator::new(&s.0);
+        assert_eq!(a.existing_user("sofar"), Some(1000));
+        assert_eq!(a.existing_group("devs"), Some(1001));
+        assert_eq!(a.existing_user("devs"), None);
+        assert_eq!(a.allocate(), Some(1002));
+    }
+
+    #[test]
+    fn passwd_and_group_names_are_recorded() {
+        let s = Scratch::new("names");
+        s.passwd("build:x:1000:1000::/home/build:/bin/sh\n");
+        s.group("wheel:x:10:\n");
+        let a = Allocator::new(&s.0);
+        assert_eq!(a.existing_user("build"), Some(1000));
+        assert_eq!(a.existing_group("wheel"), Some(10));
+        assert_eq!(a.existing_group("build"), None);
     }
 
     #[test]
