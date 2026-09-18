@@ -422,7 +422,7 @@ fn check_sudoers(body: &str) -> SudoersCheck {
         return SudoersCheck::Unchecked("cannot stage a file to check".into());
     }
 
-    let result = match std::process::Command::new("visudo")
+    let result = match std::process::Command::new(visudo())
         .arg("-c")
         .arg("-f")
         .arg(&tmp)
@@ -448,6 +448,15 @@ fn check_sudoers(body: &str) -> SudoersCheck {
 
     let _ = std::fs::remove_file(&tmp);
     result
+}
+
+/// visudo lives in sbin, which an unprivileged PATH does not carry. Without
+/// the fallback every run outside a root shell reported "not validated".
+fn visudo() -> &'static str {
+    ["/usr/sbin/visudo", "/usr/bin/visudo"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or("visudo")
 }
 
 /// The largest argument `systemd-tmpfiles` will accept, after escaping.
@@ -841,7 +850,7 @@ mod tests {
     }
 
     fn have_visudo() -> bool {
-        std::process::Command::new("visudo")
+        std::process::Command::new(visudo())
             .arg("-h")
             .output()
             .is_ok()
