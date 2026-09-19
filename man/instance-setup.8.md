@@ -154,15 +154,26 @@ root. All of that is checked before anything is written.
 The cloud-config keywords understood, and what executes each. See
 **cloud-config**(5) for the input format.
 
-| keyword | executed by |
-|---|---|
-| `users` | `systemd-userdb-load-credentials`, via `userdb.user.<name>` |
-| `groups` | same, via `userdb.group.<name>` |
-| `ssh_authorized_keys` | the `sshAuthorizedKeys` field inside the userdb record |
-| `sudo` (per user) | a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked |
-| `hostname`, `fqdn` | `/etc/hostname` via `tmpfiles.extra`, plus a command to apply it now |
-| `repos` | `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`. See **pkg-repos.d**(5) |
-| `write_files` | `systemd-tmpfiles`, via `tmpfiles.extra` |
+`users`
+:   `systemd-userdb-load-credentials`, via `userdb.user.<name>`
+
+`groups`
+:   same, via `userdb.group.<name>`
+
+`ssh_authorized_keys`
+:   the `sshAuthorizedKeys` field inside the userdb record
+
+`sudo` (per user)
+:   a sudoers drop-in via `tmpfiles.extra`, `visudo -c` checked
+
+`hostname`, `fqdn`
+:   `/etc/hostname` via `tmpfiles.extra`, plus a command to apply it now
+
+`repos`
+:   `pkg` drop-ins under `/etc/pkg/` via `tmpfiles.extra`. See **pkg-repos.d**(5)
+
+`write_files`
+:   `systemd-tmpfiles`, via `tmpfiles.extra`
 
 An unknown keyword is a warning and a skip, never a failed boot.
 
