@@ -42,8 +42,6 @@ SEED SOURCE:
                 already-unpacked directory.
     -u, --user-data-file FILE
                 Read user-data from FILE instead of from a seed device.
-    --openstack-metadata-file FILE
-                Read meta_data.json from FILE instead of from a seed device.
 
 OPTIONS:
     --root DIR        Write under DIR instead of /. The sink takes its root
@@ -104,7 +102,6 @@ pub struct SeedSource {
     /// reaches for first would silently parse as a stray positional argument.
     pub config_drive: Option<PathBuf>,
     pub user_data_file: Option<PathBuf>,
-    pub metadata_file: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,8 +154,10 @@ impl Args {
                 Short('u') | Long("user-data-file") => {
                     seed.user_data_file = Some(parser.value()?.into());
                 }
+                // Nothing reads meta_data.json until M5's instance-id guard,
+                // and accepting the flag skipped the label search.
                 Long("openstack-metadata-file") => {
-                    seed.metadata_file = Some(parser.value()?.into());
+                    return Err("--openstack-metadata-file lands with M5 (instance-id guard)".into());
                 }
                 Long("no-network") => no_network = true,
                 Long("offline") => offline = true,
@@ -259,20 +258,17 @@ mod tests {
 
     #[test]
     fn seed_files() {
-        let a = parse(&[
-            "-u",
-            "/seed/user-data",
-            "--openstack-metadata-file",
-            "/seed/meta_data.json",
-        ]);
+        let a = parse(&["-u", "/seed/user-data"]);
         assert_eq!(
             a.seed.user_data_file,
             Some(PathBuf::from("/seed/user-data"))
         );
-        assert_eq!(
-            a.seed.metadata_file,
-            Some(PathBuf::from("/seed/meta_data.json"))
-        );
+    }
+
+    #[test]
+    fn the_metadata_file_flag_is_refused_until_something_reads_it() {
+        let e = Args::from(["--openstack-metadata-file", "/m"]).unwrap_err();
+        assert!(e.to_string().contains("M5"), "{e}");
     }
 
     #[test]
@@ -317,16 +313,6 @@ mod tests {
     fn offline_refuses_to_fall_back_to_the_host() {
         assert!(Args::from(["--offline", "-u", "/ud"]).is_err());
         assert!(Args::from(["--offline", "--root", "/mnt"]).is_err());
-        assert!(
-            Args::from([
-                "--offline",
-                "--root",
-                "/mnt",
-                "--openstack-metadata-file",
-                "/m"
-            ])
-            .is_err()
-        );
         assert!(Args::from(["--offline", "--root", "/mnt", "-u", "/ud", "--dump"]).is_err());
         assert_eq!(parse(&["--offline", "--help"]).mode, Mode::Help);
     }

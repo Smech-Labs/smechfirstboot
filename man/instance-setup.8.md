@@ -113,9 +113,6 @@ root. All of that is checked before anything is written.
 `-u`, `--user-data-file` *FILE*
 :   Read user-data from *FILE* instead of from a seed device.
 
-`--openstack-metadata-file` *FILE*
-:   Read `meta_data.json` from *FILE* instead of from a seed device.
-
 `--root` *DIR*
 :   Write under *DIR* instead of `/`. The sink takes its root as a parameter,
     so the whole mapping layer is exercisable unprivileged against a temporary

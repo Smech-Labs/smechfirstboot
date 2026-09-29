@@ -26,7 +26,7 @@ mod testutil;
 mod userdb;
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -136,7 +136,7 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
     // "no seed found" -- the worst shape a dead flag can take, since the
     // message describes a real condition and gives no hint the flag was
     // ignored.
-    if args.seed.user_data_file.is_some() || args.seed.metadata_file.is_some() {
+    if args.seed.user_data_file.is_some() {
         return acquire_from_files(args).map(Some);
     }
 
@@ -203,19 +203,15 @@ fn seed_wait(args: &Args) -> Duration {
 /// selects document *paths* within a seed tree, and these paths came from the
 /// operator. Nothing is mounted, so there is no guard to return.
 fn acquire_from_files(args: &Args) -> io::Result<(Seed, Option<mount::Mounted>)> {
-    let read = |p: &Option<PathBuf>| -> io::Result<Option<Vec<u8>>> {
-        match p {
-            Some(path) => std::fs::read(path)
-                .map(Some)
-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
-            None => Ok(None),
-        }
+    let user_data = match &args.seed.user_data_file {
+        Some(path) => Some(std::fs::read(path).map_err(atomic::at(path))?),
+        None => None,
     };
     Ok((
         Seed {
             layout: Layout::NoCloud,
-            meta_data: read(&args.seed.metadata_file)?,
-            user_data: read(&args.seed.user_data_file)?,
+            meta_data: None,
+            user_data,
             network_config: None,
         },
         None,
@@ -510,7 +506,7 @@ mod tests {
         assert!(body.starts_with("f "), "{body}");
     }
 
-    fn offline_args(root: &Path, user_data: PathBuf) -> Args {
+    fn offline_args(root: &Path, user_data: std::path::PathBuf) -> Args {
         let mut a = args_at(root);
         a.offline = true;
         a.seed.user_data_file = Some(user_data);

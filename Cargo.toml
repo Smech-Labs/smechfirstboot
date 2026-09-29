@@ -22,7 +22,7 @@ lexopt = "0.3"
 # adds three crates urlinux does not already carry, brings no proc-macro into
 # the closure, and forces no version bump on a crate the tree already pins.
 yaml-rust2 = "0.11"
-# meta_data.json in, systemd userdb records out. Consumed from M3.
+# systemd userdb records out, and meta_data.json in once M5 reads it.
 #
 # serde_json only, and deliberately not `serde` with `derive`: serde_derive
 # 1.0.229 builds against syn 3, which would put a second major line of the
