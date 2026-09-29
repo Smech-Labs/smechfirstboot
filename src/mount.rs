@@ -80,7 +80,7 @@ impl Mounted {
     /// kernel" are very different problems, and PLAN.md 5.2 warns the second
     /// one otherwise presents as a silent no-seed boot.
     pub fn new(device: &Path, target: &Path) -> io::Result<Mounted> {
-        std::fs::create_dir_all(target)?;
+        std::fs::create_dir_all(target).map_err(crate::atomic::at(target))?;
 
         let flags =
             MountFlags::RDONLY | MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC;

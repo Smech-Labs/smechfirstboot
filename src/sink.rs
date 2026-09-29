@@ -143,10 +143,11 @@ impl Sink {
 
     /// The commands a previous run wrote, if any. Empty when there is no file.
     pub fn read_commands(&self) -> io::Result<Vec<Vec<String>>> {
+        let at = atomic::at(&self.command_file);
         match std::fs::read(&self.command_file) {
-            Ok(b) => serde_json::from_slice(&b).map_err(io::Error::other),
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| at(io::Error::other(e))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e),
+            Err(e) => Err(at(e)),
         }
     }
 }
@@ -172,7 +173,7 @@ fn is_valid_credential_name(name: &str) -> bool {
 /// group- and world-readable on a default umask -- and systemd refuses to load
 /// from it.
 fn ensure_dir(dir: &Path, mode: u32) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).map_err(atomic::at(dir))?;
     atomic::set_mode(dir, mode)
 }
 
@@ -184,6 +185,14 @@ mod tests {
     fn mode_of(p: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(p).expect("stat").permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_malformed_command_file_names_itself() {
+        let s = Scratch::new("badcmds");
+        s.write("run/instance-setup/commands.json", b"{not json");
+        let e = Sink::new(&s.0).read_commands().expect_err("malformed");
+        assert!(e.to_string().contains("run/instance-setup/commands.json: "), "{e}");
     }
 
     #[test]

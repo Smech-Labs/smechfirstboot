@@ -33,6 +33,10 @@ use rustix::fs::{Mode, OFlags};
 /// hash is never readable at the umask's mode, not even for the window a
 /// chmod after the rename would leave.
 pub fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
+    write_inner(path, contents, mode).map_err(at(path))
+}
+
+fn write_inner(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
@@ -67,7 +71,14 @@ pub fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
 }
 
 pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(at(path))
+}
+
+/// Prefix an error with the path it happened on. One run writes several
+/// files, and on a locked-root instance the console line is all there is.
+pub fn at(path: &Path) -> impl FnOnce(io::Error) -> io::Error + use<> {
+    let path = path.display().to_string();
+    move |e| io::Error::new(e.kind(), format!("{path}: {e}"))
 }
 
 /// fsync a directory so a rename into it survives a crash. std has no portable
@@ -128,9 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_parent_directory_is_an_error() {
+    fn missing_parent_directory_is_an_error_naming_the_path() {
         let s = Scratch::new("noparent");
-        assert!(write(&s.path("nope/cred"), b"x", 0o644).is_err());
+        let p = s.path("nope/cred");
+        let e = write(&p, b"x", 0o644).expect_err("no parent");
+        assert!(e.to_string().starts_with(&format!("{}: ", p.display())), "{e}");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

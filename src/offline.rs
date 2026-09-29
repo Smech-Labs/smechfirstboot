@@ -354,7 +354,7 @@ impl<'a> Baker<'a> {
                 if let Some(parent) = home.parent() {
                     mkdir_p(parent)?;
                 }
-                std::fs::create_dir(home)?;
+                std::fs::create_dir(home).map_err(atomic::at(home))?;
                 atomic::set_mode(home, 0o700)?;
                 self.own(home, *uid, *gid)?;
                 self.copy_skel(skel, home, *uid, *gid)?;
@@ -370,22 +370,23 @@ impl<'a> Baker<'a> {
         let entries = match std::fs::read_dir(from) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
+            Err(e) => return Err(atomic::at(from)(e)),
         };
         for entry in entries {
-            let entry = entry?;
+            let entry = entry.map_err(atomic::at(from))?;
             let src = entry.path();
             let dst = to.join(entry.file_name());
-            let meta = std::fs::symlink_metadata(&src)?;
+            let meta = std::fs::symlink_metadata(&src).map_err(atomic::at(&src))?;
             let ft = meta.file_type();
             if ft.is_symlink() {
-                std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)?;
+                let target = std::fs::read_link(&src).map_err(atomic::at(&src))?;
+                std::os::unix::fs::symlink(target, &dst).map_err(atomic::at(&dst))?;
             } else if ft.is_dir() {
-                std::fs::create_dir(&dst)?;
+                std::fs::create_dir(&dst).map_err(atomic::at(&dst))?;
                 self.copy_skel(&src, &dst, uid, gid)?;
-                std::fs::set_permissions(&dst, meta.permissions())?;
+                std::fs::set_permissions(&dst, meta.permissions()).map_err(atomic::at(&dst))?;
             } else if ft.is_file() {
-                std::fs::copy(&src, &dst)?;
+                std::fs::copy(&src, &dst).map_err(atomic::at(&dst))?;
             } else {
                 continue;
             }
@@ -503,11 +504,11 @@ fn compact(v: &Value) -> String {
 
 fn replace_symlink(target: &str, link: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(link) {
-        Ok(_) => std::fs::remove_file(link)?,
+        Ok(_) => std::fs::remove_file(link).map_err(atomic::at(link))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+        Err(e) => return Err(atomic::at(link)(e)),
     }
-    std::os::unix::fs::symlink(target, link)
+    std::os::unix::fs::symlink(target, link).map_err(atomic::at(link))
 }
 
 /// `mkdir -p`, new directories 0755 whatever the umask, existing ones left
@@ -522,7 +523,7 @@ fn mkdir_p(dir: &Path) -> io::Result<()> {
     match std::fs::create_dir(dir) {
         Ok(()) => atomic::set_mode(dir, 0o755),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
+        Err(e) => Err(atomic::at(dir)(e)),
     }
 }
 

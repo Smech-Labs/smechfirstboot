@@ -146,10 +146,9 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+        Err(e) => return Err(crate::atomic::at(path)(e)),
     };
-    let annotate = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
-    let size = f.metadata().map_err(annotate)?.len();
+    let size = f.metadata().map_err(crate::atomic::at(path))?.len();
     if size > DOCUMENT_MAX {
         return Err(io::Error::other(format!(
             "{}: {size} bytes exceeds the {DOCUMENT_MAX}-byte seed document limit",
@@ -162,7 +161,7 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::with_capacity(size as usize);
     f.take(DOCUMENT_MAX + 1)
         .read_to_end(&mut buf)
-        .map_err(annotate)?;
+        .map_err(crate::atomic::at(path))?;
     if buf.len() as u64 > DOCUMENT_MAX {
         return Err(io::Error::other(format!(
             "{}: exceeds the {DOCUMENT_MAX}-byte seed document limit",
