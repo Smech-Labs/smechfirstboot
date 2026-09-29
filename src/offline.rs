@@ -111,10 +111,10 @@ impl<'a> Baker<'a> {
     }
 
     fn plan(&self, outputs: &[Output]) -> io::Result<Vec<Step>> {
-        let passwd: BTreeMap<String, u32> = ids::colon_db(&self.root.join("etc/passwd"))
+        let passwd: BTreeMap<String, u32> = ids::colon_db(&self.root.join("etc/passwd"))?
             .into_iter()
             .collect();
-        let group: BTreeMap<String, u32> = ids::colon_db(&self.root.join("etc/group"))
+        let group: BTreeMap<String, u32> = ids::colon_db(&self.root.join("etc/group"))?
             .into_iter()
             .collect();
         let existing = ids::Allocator::new(&self.root);
@@ -797,6 +797,20 @@ users:
                 .next()
                 .is_none()
         );
+    }
+
+    /// With the whole file discarded, the "already defined in etc/passwd"
+    /// refusal was skipped.
+    #[test]
+    fn an_account_in_a_non_utf8_passwd_is_still_refused() {
+        let s = target();
+        s.write(
+            "etc/passwd",
+            b"root:x:0:0::/root:/bin/bash\nop:x:1000:1000:Ren\xe9:/home/op:/bin/sh\n",
+        );
+        let m = mapped("users:\n  - name: op\n", s.dir());
+        let err = bake(s.dir(), &m.outputs, &Owners::default()).expect_err("refused");
+        assert!(err.to_string().contains("already defined"), "{err}");
     }
 
     fn assert_empty(dir: &Path) {

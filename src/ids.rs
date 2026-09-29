@@ -53,7 +53,7 @@ impl Allocator {
             next: FIRST_UID,
         };
         for (file, users) in [("etc/passwd", true), ("etc/group", false)] {
-            for (name, id) in colon_db(&root.join(file)) {
+            for (name, id) in colon_db(&root.join(file)).unwrap_or_default() {
                 a.record(users, &name, id);
             }
         }
@@ -139,25 +139,44 @@ impl Allocator {
 }
 
 /// Name and id from each line of a passwd- or group-shaped file. A missing
-/// file or a malformed line contributes nothing.
-pub fn colon_db(path: &Path) -> Vec<(String, u32)> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
+/// file or a malformed line contributes nothing. Decoded per line, so one
+/// Latin-1 GECOS byte does not make every account on the image invisible.
+pub fn colon_db(path: &Path) -> std::io::Result<Vec<(String, u32)>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
     };
-    text.lines()
+    Ok(bytes
+        .split(|&b| b == b'\n')
         .filter_map(|line| {
+            let line = String::from_utf8_lossy(line);
             let mut fields = line.split(':');
             let name = fields.next()?;
             let id = fields.nth(1)?.parse().ok()?;
             Some((name.to_string(), id))
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::Scratch;
+
+    #[test]
+    fn a_non_utf8_line_does_not_hide_the_rest_of_the_file() {
+        let s = Scratch::new("latin1");
+        s.write(
+            "etc/passwd",
+            b"root:x:0:0::/root:/bin/sh\nop:x:1000:1000:Ren\xe9:/home/op:/bin/sh\n",
+        );
+        let got = colon_db(&s.path("etc/passwd")).expect("read");
+        assert_eq!(got, [("root".into(), 0), ("op".into(), 1000)]);
+        assert_eq!(Allocator::new(&s.0).existing_user("op"), Some(1000));
+        assert!(colon_db(&s.path("etc/nope")).expect("missing").is_empty());
+        assert!(colon_db(&s.path("etc")).is_err());
+    }
 
     #[test]
     fn allocation_starts_at_1000_on_an_image_with_no_accounts() {
