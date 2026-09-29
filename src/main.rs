@@ -229,6 +229,17 @@ fn acquire_from(path: &Path, root: &Path) -> io::Result<Seed> {
         });
     }
 
+    if path.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{0}: an image file, not a block device; attach it with \
+                 `losetup --find --show --read-only {0}` and pass the loop device",
+                path.display()
+            ),
+        ));
+    }
+
     // Unmounted as soon as the documents are in memory (PLAN.md 9), and a
     // failure to release it is an error, not something Drop swallows.
     let held = mount::Mounted::new(path, &root.join(MOUNTPOINT))?;
@@ -776,6 +787,22 @@ mod tests {
 
         let seed = acquire_seed(&a).expect("acquire").expect("some seed");
         assert_eq!(seed.layout, Layout::OpenStack);
+    }
+
+    /// mount(2) answered an image file with "Block device required", which
+    /// says nothing about what to do instead.
+    #[test]
+    fn an_image_file_names_the_losetup_step() {
+        let s = Scratch::new("imgfile");
+        s.write("seed.iso", b"not mounted");
+        let mut a = args_at(s.dir());
+        a.seed.config_drive = Some(s.path("seed.iso"));
+        let e = acquire_seed(&a).expect_err("image file");
+        assert!(
+            e.to_string().contains("losetup --find --show --read-only"),
+            "{e}"
+        );
+        assert!(!s.path("run").exists(), "tried to mount");
     }
 
     /// A named tree that carries none of the documents is not a seed, and that
