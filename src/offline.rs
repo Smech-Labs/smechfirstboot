@@ -151,21 +151,13 @@ impl<'a> Baker<'a> {
                 }
                 users.insert(r.name.clone(), r.id);
             } else {
-                match group.get(&r.name) {
-                    Some(&gid) if gid == r.id => {
-                        groups.insert(r.name.clone(), gid);
-                        continue;
-                    }
-                    Some(&gid) => {
-                        return Err(invalid(format!(
-                            "group {}: etc/group already gives it gid {gid}, not {}",
-                            r.name, r.id
-                        )));
-                    }
-                    None => {
-                        groups.insert(r.name.clone(), r.id);
-                    }
+                if let Some(&gid) = group.get(&r.name).filter(|&&gid| gid != r.id) {
+                    return Err(invalid(format!(
+                        "group {}: etc/group already gives it gid {gid}, not {}",
+                        r.name, r.id
+                    )));
                 }
+                groups.insert(r.name.clone(), r.id);
             }
         }
 
@@ -173,7 +165,6 @@ impl<'a> Baker<'a> {
         for r in &records {
             for g in &r.member_of {
                 let known = groups.contains_key(g)
-                    || group.contains_key(g)
                     || existing.existing_group(g).is_some()
                     || sysusers.contains(g);
                 if !known {
@@ -206,20 +197,12 @@ impl<'a> Baker<'a> {
             let target = self.under_root(path)?;
             let uid = match user.as_str() {
                 "root" => Some(0),
-                u => users
-                    .get(u)
-                    .copied()
-                    .or_else(|| passwd.get(u).copied())
-                    .or_else(|| existing.existing_user(u)),
+                u => users.get(u).copied().or_else(|| existing.existing_user(u)),
             }
             .ok_or_else(|| invalid(format!("{path}: owner {user} is not defined on the target")))?;
             let gid = match grp.as_str() {
                 "root" => Some(0),
-                g => groups
-                    .get(g)
-                    .copied()
-                    .or_else(|| group.get(g).copied())
-                    .or_else(|| existing.existing_group(g)),
+                g => groups.get(g).copied().or_else(|| existing.existing_group(g)),
             }
             .ok_or_else(|| invalid(format!("{path}: group {grp} is not defined on the target")))?;
             steps.push(Step::File {
@@ -797,6 +780,21 @@ users:
                 .next()
                 .is_none()
         );
+    }
+
+    /// glibc NSS takes the first entry of a name; so does the owner lookup.
+    #[test]
+    fn a_duplicate_passwd_name_resolves_to_its_first_entry() {
+        let s = target();
+        s.passwd("root:x:0:0::/root:/bin/bash\nsvc:x:900:900::/:/bin/sh\nsvc:x:901:901::/:/bin/sh\n");
+        s.group("root:x:0:\nsvc:x:900:\nsvc:x:901:\n");
+        let m = mapped(
+            "write_files:\n  - path: /etc/svc.conf\n    content: x\n    owner: svc:svc\n",
+            s.dir(),
+        );
+        let owners = Owners::default();
+        bake(s.dir(), &m.outputs, &owners).expect("bake");
+        assert!(owners.borrow().contains(&(s.path("etc/svc.conf"), 900, 900)));
     }
 
     /// With the whole file discarded, the "already defined in etc/passwd"
