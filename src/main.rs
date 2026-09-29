@@ -500,15 +500,51 @@ mod tests {
         a
     }
 
+    /// These decide the exit code and whether anything is written for common
+    /// seeds; parsing before the #! check would make every script an error.
+    #[test]
+    fn provision_refuses_or_skips_what_it_cannot_map_and_writes_nothing() {
+        let s = Scratch::new("provskip");
+        s.write("bad", b"\xff\xfe");
+        s.write("script", b"#!/bin/sh\necho hi\n");
+        s.write("drive/meta-data", b"instance-id: x\n");
+        let run = |f: &dyn Fn(&mut Args)| {
+            let mut a = args_at(&s.path("root"));
+            f(&mut a);
+            provision(&a)
+        };
+
+        let e = run(&|a| a.seed.user_data_file = Some(s.path("bad"))).expect_err("utf-8");
+        assert!(e.to_string().contains("not valid UTF-8"), "{e}");
+        let code = run(&|a| a.seed.user_data_file = Some(s.path("script"))).expect("script");
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        let code = run(&|a| a.seed.config_drive = Some(s.path("drive"))).expect("no user-data");
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        assert!(!s.path("root/run").exists());
+    }
+
+    #[test]
+    fn bake_refuses_user_data_that_is_not_utf8() {
+        let s = Scratch::new("bakeutf8");
+        std::fs::create_dir_all(s.path("root")).expect("root");
+        s.write("ud", b"\xff\xfe");
+        let e = bake(&offline_args(&s.path("root"), s.path("ud"))).expect_err("utf-8");
+        assert!(e.to_string().contains("not valid UTF-8"), "{e}");
+        assert!(!s.path("root").join(offline::BAKED_MARKER).exists());
+    }
+
     /// An installer reads the exit code, so a seed that cannot be baked in
     /// full is an error, and the root is left as it was.
     #[test]
     fn bake_refuses_what_it_cannot_bake_and_writes_nothing() {
         let s = Scratch::new("bakefail");
         s.write("root/etc/group", b"wheel:x:10:\n");
-        for (i, seed) in [
-            "#cloud-config\nusers:\n  - name: op\nruncmd:\n  - [ls]\n",
-            "#!/bin/sh\ntrue\n",
+        for (i, (seed, why)) in [
+            (
+                "#cloud-config\nusers:\n  - name: op\nruncmd:\n  - [ls]\n",
+                "cannot be baked",
+            ),
+            ("#!/bin/sh\ntrue\n", "needs a boot"),
         ]
         .iter()
         .enumerate()
@@ -516,7 +552,7 @@ mod tests {
             let ud = format!("ud{i}");
             s.write(&ud, seed.as_bytes());
             let err = bake(&offline_args(&s.path("root"), s.path(&ud))).expect_err(seed);
-            assert!(!err.to_string().is_empty());
+            assert!(err.to_string().contains(why), "{err}");
             assert!(!s.path("root/etc/userdb").exists(), "{seed}");
             assert!(!s.path("root").join(offline::BAKED_MARKER).exists());
         }
