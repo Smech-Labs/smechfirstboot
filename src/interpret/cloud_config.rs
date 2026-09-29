@@ -244,9 +244,12 @@ impl CloudConfig {
                 // `fqdn` is the conventional spelling in much cloud tooling and
                 // means the same thing here. First one wins.
                 "hostname" | "fqdn" => match non_empty(value) {
-                    Some(h) => {
+                    Some(h) if valid_hostname(&h) => {
                         cfg.hostname.get_or_insert(h);
                     }
+                    Some(h) => cfg
+                        .warnings
+                        .push(format!("{key}: {h:?} is not a valid hostname, skipped")),
                     None => cfg.warnings.push(format!("{key}: not a non-empty string")),
                 },
                 k if KNOWN_KEYS.contains(&k) => {
@@ -627,6 +630,18 @@ fn valid_account_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
+/// PID 1 refuses anything else in /etc/hostname at the next boot, and a
+/// leading `-` makes the value a hostnamectl option.
+fn valid_hostname(h: &str) -> bool {
+    h.len() <= 64
+        && h.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 /// `permissions`, as `systemd-tmpfiles` will read it: three or four octal
 /// digits. Decimal digits are not enough: `0999` is digits, is not a mode,
 /// and costs the whole line.
@@ -779,6 +794,20 @@ mod tests {
             parse("fqdn: web-01.example\n").hostname.as_deref(),
             Some("web-01.example")
         );
+    }
+
+    #[test]
+    fn a_hostname_systemd_would_refuse_is_skipped() {
+        let long = "a".repeat(65);
+        for h in ["--help", "-x", "my host", "a..b", ".a", "a-.b", long.as_str()] {
+            let c = parse(&format!("hostname: {h:?}\n"));
+            assert!(c.hostname.is_none(), "{h} was accepted");
+            assert!(c.warnings[0].contains("not a valid hostname"), "{:?}", c.warnings);
+        }
+        let c = parse(&format!("hostname: {}\n", "a".repeat(64)));
+        assert!(c.hostname.is_some());
+        let c = parse("hostname: \"-x\"\nfqdn: host.example\n");
+        assert_eq!(c.hostname.as_deref(), Some("host.example"));
     }
 
     #[test]

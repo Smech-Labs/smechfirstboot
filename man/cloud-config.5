@@ -141,7 +141,10 @@ accounts to attach them to they are reported rather than silently dropped\.
 
 .SB "hostname, fqdn"
 .PP
-A string\. Both spellings mean the same thing here; the first one present wins\.
+A string\. Both spellings mean the same thing here; the first valid one wins\.
+A valid name is at most 64 bytes of dot\-separated labels of letters, digits
+and \f[CR]\-\f[R], no label empty or starting or ending with \f[CR]\-\f[R]; anything else is
+reported and skipped, since PID 1 would refuse it in \f[CR]/etc/hostname\f[R]\.
 .PP
 The hostname is written to \f[CR]/etc/hostname\f[R] and also applied to the running
 system, because neither alone is right: the kernel and PID 1 read

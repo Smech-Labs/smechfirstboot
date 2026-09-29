@@ -138,7 +138,10 @@ accounts to attach them to they are reported rather than silently dropped.
 
 ### hostname, fqdn
 
-A string. Both spellings mean the same thing here; the first one present wins.
+A string. Both spellings mean the same thing here; the first valid one wins.
+A valid name is at most 64 bytes of dot-separated labels of letters, digits
+and `-`, no label empty or starting or ending with `-`; anything else is
+reported and skipped, since PID 1 would refuse it in `/etc/hostname`.
 
 The hostname is written to `/etc/hostname` and also applied to the running
 system, because neither alone is right: the kernel and PID 1 read

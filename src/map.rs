@@ -1273,13 +1273,11 @@ mod tests {
         assert!(m.warnings[0].contains("no_create_home"), "{:?}", m.warnings);
     }
 
-    /// Never a shell string: the hostname comes from an unauthenticated seed.
     #[test]
-    fn a_hostname_with_shell_metacharacters_stays_one_argv_element() {
+    fn a_hostname_with_shell_metacharacters_never_reaches_argv() {
         let m = map_str("hostname: \"a; rm -rf /\"\n");
-        let c = commands(&m);
-        assert_eq!(c[0][2], "a; rm -rf /");
-        assert_eq!(c[0].len(), 3);
+        assert!(commands(&m).is_empty());
+        assert!(m.outputs.is_empty());
     }
 
     #[test]
