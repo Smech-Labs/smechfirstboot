@@ -429,7 +429,6 @@ mod tests {
             mode: Mode::Run,
             root: root.to_path_buf(),
             seed: args::SeedSource::default(),
-            no_network: false,
             seed_timeout: None,
             offline: false,
         }

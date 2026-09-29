@@ -111,11 +111,6 @@ pub struct Args {
     /// Prefix for every path the sink writes. `/` in production.
     pub root: PathBuf,
     pub seed: SeedSource,
-    /// `--no-network`. Nothing reads it yet: every datasource is local, so
-    /// the restriction it asks for already holds. Kept rather than rejected
-    /// because `instance-setup-pre-network.service` passes it, and that is the
-    /// unit whose ordering makes it meaningful once M8 adds an HTTP one.
-    pub no_network: bool,
     /// How long to wait for a seed device to appear. `None` means the built-in
     /// default; zero means do not wait at all.
     pub seed_timeout: Option<std::time::Duration>,
@@ -136,7 +131,6 @@ impl Args {
         let mut mode = Mode::Run;
         let mut root = None;
         let mut seed = SeedSource::default();
-        let mut no_network = false;
         let mut seed_timeout = None;
         let mut offline = false;
 
@@ -160,7 +154,9 @@ impl Args {
                 Long("openstack-metadata-file") => {
                     return Err("--openstack-metadata-file lands with M5 (instance-id guard)".into());
                 }
-                Long("no-network") => no_network = true,
+                // instance-setup-pre-network.service passes it; every
+                // datasource is local until M8, so it already holds.
+                Long("no-network") => {}
                 Long("offline") => offline = true,
                 Long("seed-timeout") => {
                     let secs: u64 = parser.value()?.parse()?;
@@ -193,7 +189,6 @@ impl Args {
             mode,
             root: root.unwrap_or_else(|| PathBuf::from("/")),
             seed,
-            no_network,
             seed_timeout,
             offline,
         })
@@ -213,8 +208,12 @@ mod tests {
         let a = parse(&[]);
         assert_eq!(a.mode, Mode::Run);
         assert_eq!(a.root, PathBuf::from("/"));
-        assert!(!a.no_network);
         assert_eq!(a.seed, SeedSource::default());
+    }
+
+    #[test]
+    fn no_network_is_accepted() {
+        assert_eq!(parse(&["--no-network"]), parse(&[]));
     }
 
     #[test]
