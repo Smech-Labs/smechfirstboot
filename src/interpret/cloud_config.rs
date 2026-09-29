@@ -11,6 +11,7 @@
 //! abort and never a half-applied record.
 
 use yaml_rust2::parser::{Event, EventReceiver, Parser};
+use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// A parsed cloud-config document.
@@ -293,14 +294,8 @@ impl CloudConfig {
                             "users[{i}]: primary-group {g:?} is not a usable group name, ignored"
                         ));
                     }
-                    u.groups.retain(|g| {
-                        let ok = valid_account_name(g);
-                        if !ok {
-                            self.warnings.push(format!(
-                                "users[{i}]: group {g:?} is not a usable group name, ignored"
-                            ));
-                        }
-                        ok
+                    self.retain_valid_names(&mut u.groups, |g| {
+                        format!("users[{i}]: group {g:?} is not a usable group name, ignored")
                     });
                     self.users.push(u);
                 }
@@ -309,7 +304,7 @@ impl CloudConfig {
         }
     }
 
-    fn parse_user(map: &yaml_rust2::yaml::Hash) -> Result<User, String> {
+    fn parse_user(map: &Hash) -> Result<User, String> {
         let mut u = User::default();
 
         for (key, value) in map {
@@ -356,24 +351,46 @@ impl CloudConfig {
     }
 
     fn parse_write_files(&mut self, value: &Yaml) {
-        let Some(items) = value.as_vec() else {
-            self.warnings.push("write_files: not a list".into());
-            return;
-        };
-        for (i, item) in items.iter().enumerate() {
-            let Some(map) = item.as_hash() else {
-                self.warnings
-                    .push(format!("write_files[{i}]: not a mapping"));
-                continue;
-            };
-            match Self::parse_write_file(map) {
-                Ok(w) => self.write_files.push(w),
-                Err(e) => self.warnings.push(format!("write_files[{i}]: {e}")),
-            }
-        }
+        self.write_files = self.each_mapping("write_files", value, Self::parse_write_file);
     }
 
-    fn parse_write_file(map: &yaml_rust2::yaml::Hash) -> Result<WriteFile, String> {
+    /// `<key>` as a list of mappings, each through `parse`; anything else is a
+    /// warning and a skip.
+    fn each_mapping<T>(
+        &mut self,
+        key: &str,
+        value: &Yaml,
+        parse: impl Fn(&Hash) -> Result<T, String>,
+    ) -> Vec<T> {
+        let Some(items) = value.as_vec() else {
+            self.warnings.push(format!("{key}: not a list"));
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let Some(map) = item.as_hash() else {
+                self.warnings.push(format!("{key}[{i}]: not a mapping"));
+                continue;
+            };
+            match parse(map) {
+                Ok(v) => out.push(v),
+                Err(e) => self.warnings.push(format!("{key}[{i}]: {e}")),
+            }
+        }
+        out
+    }
+
+    fn retain_valid_names(&mut self, names: &mut Vec<String>, msg: impl Fn(&str) -> String) {
+        names.retain(|n| {
+            let ok = valid_account_name(n);
+            if !ok {
+                self.warnings.push(msg(n));
+            }
+            ok
+        });
+    }
+
+    fn parse_write_file(map: &Hash) -> Result<WriteFile, String> {
         let mut w = WriteFile::default();
         for (key, value) in map {
             let Some(key) = key.as_str() else { continue };
@@ -449,24 +466,10 @@ impl CloudConfig {
     }
 
     fn parse_repos(&mut self, value: &Yaml) {
-        let Some(items) = value.as_vec() else {
-            self.warnings.push("repos: not a list".into());
-            return;
-        };
-
-        for (i, item) in items.iter().enumerate() {
-            let Some(map) = item.as_hash() else {
-                self.warnings.push(format!("repos[{i}]: not a mapping"));
-                continue;
-            };
-            match Self::parse_repo(map) {
-                Ok(r) => self.repos.push(r),
-                Err(e) => self.warnings.push(format!("repos[{i}]: {e}")),
-            }
-        }
+        self.repos = self.each_mapping("repos", value, Self::parse_repo);
     }
 
-    fn parse_repo(map: &yaml_rust2::yaml::Hash) -> Result<Repo, String> {
+    fn parse_repo(map: &Hash) -> Result<Repo, String> {
         let mut r = Repo::default();
 
         for (key, value) in map {
@@ -536,14 +539,8 @@ impl CloudConfig {
             ));
             return;
         }
-        members.retain(|m| {
-            let ok = valid_account_name(m);
-            if !ok {
-                self.warnings.push(format!(
-                    "groups[{i}]: member {m:?} is not a usable account name, ignored"
-                ));
-            }
-            ok
+        self.retain_valid_names(&mut members, |m| {
+            format!("groups[{i}]: member {m:?} is not a usable account name, ignored")
         });
         self.groups.push(Group {
             name: name.to_string(),
