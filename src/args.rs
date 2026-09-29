@@ -214,6 +214,13 @@ mod tests {
     }
 
     #[test]
+    fn mode_flags() {
+        assert_eq!(parse(&["--dump"]).mode, Mode::Dump);
+        assert_eq!(parse(&["--ordering-probe"]).mode, Mode::OrderingProbe);
+        assert_eq!(parse(&["--run-commands"]).mode, Mode::RunCommands);
+    }
+
+    #[test]
     fn short_flags() {
         assert_eq!(parse(&["-V"]).mode, Mode::Version);
         assert_eq!(parse(&["-h"]).mode, Mode::Help);
