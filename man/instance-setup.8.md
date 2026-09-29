@@ -131,7 +131,9 @@ root. All of that is checked before anything is written.
     finishes coldplug, so a seed on a slow-to-appear device can otherwise be
     missed. `0` disables the wait, which is right for an image that never
     carries a seed. A root baked with `--offline` defaults to `0`: it looks
-    once, so a seed attached from the start is still used.
+    once, so a seed attached from the start is still used -- in a VM, or with
+    `instance-setup.seed=search` on the kernel command line. See KERNEL
+    COMMAND LINE.
 
 `--run-commands`
 :   Execute the commands a previous run derived from the seed. Invoked by
@@ -208,7 +210,17 @@ non-zero with the reason on standard error otherwise.
     and where `--offline` writes them.
 
 `/etc/instance-setup/baked`
-:   Written by `--offline`. Its presence makes the seed wait default to `0`.
+:   Written by `--offline`. Its presence makes the seed wait default to `0`,
+    and on bare metal turns the seed search off.
+
+## KERNEL COMMAND LINE
+
+`instance-setup.seed=search`
+:   On a root baked with `--offline` and not running in a VM, search for a
+    seed device by label anyway. Without it such a machine never looks, so a
+    stick labelled `cidata` or `config-2` left in at boot provisions nothing.
+    VMs, roots that were never baked, and an explicitly named seed are
+    unaffected.
 
 ## SEE ALSO
 

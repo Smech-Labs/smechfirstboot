@@ -136,7 +136,9 @@ ordered after \f[CR]local\-fs\.target\f[R], which is \f[I]not\f[R] ordered after
 finishes coldplug, so a seed on a slow\-to\-appear device can otherwise be
 missed\. \f[CR]0\f[R] disables the wait, which is right for an image that never
 carries a seed\. A root baked with \f[CR]\-\-offline\f[R] defaults to \f[CR]0\f[R]: it looks
-once, so a seed attached from the start is still used\.
+once, so a seed attached from the start is still used \-\- in a VM, or with
+\f[CR]instance\-setup\.seed=search\f[R] on the kernel command line\. See KERNEL
+COMMAND LINE\.
 .TP
 \f[B]\f[CB]\-\-run\-commands\f[B]\f[R]
 Execute the commands a previous run derived from the seed\. Invoked by
@@ -213,7 +215,17 @@ Where \f[CR]systemd\-userdb\-load\-credentials\f[R] persists the records it load
 and where \f[CR]\-\-offline\f[R] writes them\.
 .TP
 \f[B]\f[CB]/etc/instance\-setup/baked\f[B]\f[R]
-Written by \f[CR]\-\-offline\f[R]\. Its presence makes the seed wait default to \f[CR]0\f[R]\.
+Written by \f[CR]\-\-offline\f[R]\. Its presence makes the seed wait default to \f[CR]0\f[R],
+and on bare metal turns the seed search off\.
+
+.SS "KERNEL COMMAND LINE"
+.TP
+\f[B]\f[CB]instance\-setup\.seed=search\f[B]\f[R]
+On a root baked with \f[CR]\-\-offline\f[R] and not running in a VM, search for a
+seed device by label anyway\. Without it such a machine never looks, so a
+stick labelled \f[CR]cidata\f[R] or \f[CR]config\-2\f[R] left in at boot provisions nothing\.
+VMs, roots that were never baked, and an explicitly named seed are
+unaffected\.
 
 .SS "SEE ALSO"
 .PP

@@ -737,7 +737,17 @@ seed partition that was deliberately not left behind (section 9). Offline mode
 writes `/etc/instance-setup/baked` last, and a run with no explicit
 `--seed-timeout` takes it to mean 0: one look under `/dev/disk/by-label`. A
 seed attached from the start is still found and used; one that appears late is
-missed, which is the trade `--seed-timeout 0` already makes. A marker the
+missed, which is the trade `--seed-timeout 0` already makes.
+
+That one look happens only in a VM, or when the kernel command line carries
+`instance-setup.seed=search`. On bare metal an installed machine has no
+hypervisor behind the seed, so without the gate any stick labelled `cidata`
+left in at boot would add a persistent account with sudo (review 2026-09-28
+SEC-6). The opt-in needs the sd-boot editor, which already gives console root,
+so it grants nothing physical access at boot did not. A root that was never
+baked -- live-usb, whose `cidata` partition is on the medium it booted from --
+searches as before. VM detection is `systemd-detect-virt --vm`; a failure to
+run it counts as bare metal. A marker the
 binary reads, rather than a unit drop-in written by offline mode, because a
 drop-in would have to restate `ExecStart=` and would go stale the day the
 packaged unit's command line changes.

@@ -14,6 +14,14 @@ hypervisor generally, so it is accepted rather than mitigated -- but it is
 stated here because it is easy to assume otherwise from the fact that the
 tool writes into a *credential* store.
 
+On bare metal there is no hypervisor, and a USB stick labelled `cidata` is
+cheap. An image that carries its seed on its own medium (live-usb) trusts the
+medium it booted from, which is no new trust. An installed root, baked with
+`--offline`, does not search for a seed at all on bare metal unless the kernel
+command line says `instance-setup.seed=search`; adding that needs the sd-boot
+editor, which already gives console root (see below), so a stick grants
+nothing physical access at boot did not.
+
 Two consequences follow, and both are implemented:
 
 - **The seed is never picked up after boot.** `instance-setup` runs once, early,
