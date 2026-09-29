@@ -157,11 +157,6 @@ fn reserve_seeded_ids(cfg: &CloudConfig, alloc: &mut Allocator, m: &mut Mapped) 
             alloc.reserve(gid);
         }
     }
-    for g in &cfg.groups {
-        if let Some(gid) = g.gid {
-            reserve_seeded(alloc, gid, "gid", &g.name, &mut m.warnings);
-        }
-    }
 }
 
 /// Named groups get their gid before users, so a user naming one as its
@@ -173,8 +168,10 @@ fn map_groups<'a>(
 ) -> BTreeMap<&'a str, u32> {
     let mut group_gids = BTreeMap::new();
     for g in &cfg.groups {
-        let existing = alloc.existing_group(&g.name);
-        let Some(gid) = g.gid.or(existing).or_else(|| alloc.allocate()) else {
+        let Some(gid) = alloc
+            .existing_group(&g.name)
+            .or_else(|| alloc.allocate())
+        else {
             m.warn(format!("groups: {}: no free gid, skipped", g.name));
             continue;
         };

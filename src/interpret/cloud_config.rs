@@ -126,7 +126,6 @@ impl Default for User {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Group {
     pub name: String,
-    pub gid: Option<u32>,
     pub members: Vec<String>,
 }
 
@@ -548,7 +547,6 @@ impl CloudConfig {
         });
         self.groups.push(Group {
             name: name.to_string(),
-            gid: None,
             members,
         });
     }
