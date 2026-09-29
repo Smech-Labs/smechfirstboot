@@ -119,6 +119,15 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// Locate a seed and read its documents. A mounted seed is unmounted before
 /// this returns.
 fn acquire_seed(args: &Args) -> io::Result<Option<Seed>> {
+    acquire_seed_with(args, datasource::devices_for_labels)
+}
+
+/// As [`acquire_seed`], with the by-label lookup injected so the wait loop
+/// runs under test without a device.
+fn acquire_seed_with(
+    args: &Args,
+    lookup: impl Fn(&[&str]) -> Vec<Option<std::path::PathBuf>>,
+) -> io::Result<Option<Seed>> {
     // Explicit document files win over everything, including a named config
     // drive: they are the narrowest thing the operator can have meant. Both
     // were parsed and documented in --help from the start and neither was ever
@@ -141,7 +150,7 @@ fn acquire_seed(args: &Args) -> io::Result<Option<Seed>> {
     let mut waited = false;
     let labels: Vec<&str> = Layout::ALL.iter().map(|l| l.label()).collect();
     loop {
-        let devices = datasource::devices_for_labels(&labels);
+        let devices = lookup(&labels);
         for (layout, device) in Layout::ALL.iter().zip(devices) {
             let Some(device) = device else {
                 continue;
@@ -598,6 +607,53 @@ mod tests {
             seed.user_data.as_deref(),
             Some(&b"#cloud-config\nhostname: from-file\n"[..])
         );
+    }
+
+    #[test]
+    fn a_seed_device_that_appears_late_is_still_found() {
+        let s = Scratch::new("late");
+        s.write("drive/user-data", b"#cloud-config\n");
+        let mut a = args_at(s.dir());
+        a.seed_timeout = Some(Duration::from_secs(5));
+        let calls = std::cell::Cell::new(0);
+        let lookup = |labels: &[&str]| {
+            calls.set(calls.get() + 1);
+            let mut found = vec![None; labels.len()];
+            if calls.get() == 3 {
+                found[1] = Some(s.path("drive"));
+            }
+            found
+        };
+        let seed = acquire_seed_with(&a, lookup).expect("acquire").expect("found");
+        assert_eq!(seed.layout, Layout::NoCloud);
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn the_seed_wait_gives_up_at_its_timeout() {
+        let s = Scratch::new("timeout");
+        let mut a = args_at(s.dir());
+        a.seed_timeout = Some(Duration::from_millis(250));
+        let calls = std::cell::Cell::new(0);
+        let start = Instant::now();
+        let got = acquire_seed_with(&a, |labels: &[&str]| {
+            calls.set(calls.get() + 1);
+            vec![None; labels.len()]
+        })
+        .expect("acquire");
+        assert!(got.is_none());
+        assert!(start.elapsed() >= Duration::from_millis(250));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(calls.get() >= 2, "polled {} time(s)", calls.get());
+
+        a.seed_timeout = Some(Duration::ZERO);
+        calls.set(0);
+        let got = acquire_seed_with(&a, |labels: &[&str]| {
+            calls.set(calls.get() + 1);
+            vec![None; labels.len()]
+        });
+        assert!(got.expect("acquire").is_none());
+        assert_eq!(calls.get(), 1, "zero still looks once");
     }
 
     /// The same for a named tree, which is the image-build and debugging path.

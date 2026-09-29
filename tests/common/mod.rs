@@ -46,6 +46,16 @@ pub fn have(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Report a skipped test, or fail it when INSTANCE_SETUP_NO_SKIP is set: a
+/// root or VM job sets it so a skip cannot pass as coverage.
+pub fn skip(why: &str) {
+    assert!(
+        std::env::var_os("INSTANCE_SETUP_NO_SKIP").is_none(),
+        "INSTANCE_SETUP_NO_SKIP is set, but: {why}"
+    );
+    eprintln!("skip: {why}");
+}
+
 /// The binary under test. The test binary sits in `target/<profile>/deps/`,
 /// so it is two levels up.
 pub fn instance_setup_bin() -> PathBuf {

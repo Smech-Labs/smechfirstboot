@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use common::{Scratch, have, instance_setup_bin};
+use common::{Scratch, have, instance_setup_bin, skip};
 
 const LIVE_INSTALL_SEED: &str = "#cloud-config
 hostname: box
@@ -29,7 +29,7 @@ users:
 fn run(args: &[&str]) -> Option<Output> {
     let bin = instance_setup_bin();
     if !bin.exists() {
-        eprintln!("skipping: {} not built", bin.display());
+        skip(&format!("{} not built", bin.display()));
         return None;
     }
     Some(Command::new(bin).args(args).output().expect("run"))
@@ -79,7 +79,7 @@ fn the_live_install_seed_bakes_with_real_ownership() {
         .iter()
         .any(|p| Path::new(p).exists());
     if !visudo && !have("visudo") {
-        eprintln!("skipping: the seed's sudo line needs visudo to validate");
+        skip("the seed's sudo line needs visudo to validate");
         return;
     }
     let s = Scratch::new("offline-seed");

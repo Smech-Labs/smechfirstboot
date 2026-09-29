@@ -19,7 +19,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Scratch, have, instance_setup_bin};
+use common::{Scratch, have, instance_setup_bin, skip};
 
 /// The iso9660 writer to use, whichever is installed.
 fn iso_tool() -> Option<&'static str> {
@@ -123,6 +123,48 @@ fn dump(path: &Path) -> (bool, String) {
     )
 }
 
+/// `--dump` of an image under `root`, then assert the seed did not stay
+/// mounted: a test that only reads stdout passes with the seed left behind.
+/// `--dump --root root` of `image`, which mount(2) only takes as a block
+/// device, so it goes on a loop device first.
+fn dump_on_loop(root: &Path, image: &Path) -> std::process::Output {
+    let lo = Command::new("losetup")
+        .args(["--find", "--show", "--read-only"])
+        .arg(image)
+        .output()
+        .expect("run losetup");
+    assert!(lo.status.success(), "losetup: {}", String::from_utf8_lossy(&lo.stderr));
+    let dev = String::from_utf8_lossy(&lo.stdout).trim().to_string();
+    let out = Command::new(instance_setup_bin())
+        .arg("--dump")
+        .arg("--root")
+        .arg(root)
+        .arg("--openstack-config-drive")
+        .arg(&dev)
+        .output()
+        .expect("run instance-setup");
+    let _ = Command::new("losetup").arg("--detach").arg(&dev).status();
+    out
+}
+
+fn dump_image(root: &Path, image: &Path) -> (bool, String) {
+    let out = dump_on_loop(root, image);
+    if !out.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let mountpoint = root.join("run/instance-setup/seed");
+    let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(p).expect("stat"));
+    assert_eq!(
+        dev(&mountpoint),
+        dev(mountpoint.parent().expect("parent")),
+        "the seed is still mounted"
+    );
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
 /// Can this process mount?
 ///
 /// Asking the kernel by attempting a bogus mount does not work: it validates
@@ -186,7 +228,7 @@ fn dump_rejects_a_tree_that_is_not_a_seed() {
 #[test]
 fn openstack_iso9660_round_trips() {
     let Some(tool) = iso_tool() else {
-        eprintln!("skip: no iso9660 writer (xorrisofs/genisoimage/mkisofs)");
+        skip("no iso9660 writer (xorrisofs/genisoimage/mkisofs)");
         return;
     };
     let s = Scratch::new("os-iso");
@@ -198,10 +240,10 @@ fn openstack_iso9660_round_trips() {
     assert!(iso.metadata().expect("stat").len() > 0);
 
     if !can_mount() {
-        eprintln!("skip: cannot mount unprivileged; image built and verified non-empty");
+        skip("cannot mount unprivileged; image built and verified non-empty");
         return;
     }
-    let (ok, out) = dump(&iso);
+    let (ok, out) = dump_image(s.path(), &iso);
     assert!(ok, "--dump on a real iso9660 failed: {out}");
     assert!(out.contains("layout: config-2"), "{out}");
 }
@@ -209,7 +251,7 @@ fn openstack_iso9660_round_trips() {
 #[test]
 fn nocloud_vfat_round_trips() {
     if !have("mkfs.vfat") {
-        eprintln!("skip: dosfstools not installed");
+        skip("dosfstools not installed");
         return;
     }
     let s = Scratch::new("nc-vfat");
@@ -218,16 +260,16 @@ fn nocloud_vfat_round_trips() {
     nocloud_tree(&src);
     let img = s.path().join("cidata.img");
     if !build_vfat(&src, "cidata", &img) {
-        eprintln!("skip: mtools not installed");
+        skip("mtools not installed");
         return;
     }
     assert!(img.metadata().expect("stat").len() > 0);
 
     if !can_mount() {
-        eprintln!("skip: cannot mount unprivileged; image built and verified non-empty");
+        skip("cannot mount unprivileged; image built and verified non-empty");
         return;
     }
-    let (ok, out) = dump(&img);
+    let (ok, out) = dump_image(s.path(), &img);
     assert!(ok, "--dump on a real vfat failed: {out}");
     assert!(out.contains("layout: cidata"), "{out}");
 }
@@ -238,18 +280,13 @@ fn nocloud_vfat_round_trips() {
 #[test]
 fn an_unrecognisable_image_names_every_filesystem_tried() {
     if !can_mount() {
-        eprintln!("skip: cannot mount unprivileged");
+        skip("cannot mount unprivileged");
         return;
     }
     let s = Scratch::new("garbage");
     let img = s.path().join("garbage.img");
     std::fs::write(&img, vec![0u8; 1024 * 1024]).expect("write");
-    let out = Command::new(instance_setup_bin())
-        .arg("--dump")
-        .arg("--openstack-config-drive")
-        .arg(&img)
-        .output()
-        .expect("run");
+    let out = dump_on_loop(s.path(), &img);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("iso9660"), "{err}");

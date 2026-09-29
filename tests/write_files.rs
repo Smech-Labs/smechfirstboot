@@ -15,7 +15,7 @@ mod common;
 
 use std::process::Command;
 
-use common::{Scratch, have, instance_setup_bin};
+use common::{Scratch, have, instance_setup_bin, skip};
 
 /// Run instance-setup over `user_data` into a staging root, then hand the
 /// `tmpfiles.extra` it produced to the real `systemd-tmpfiles --create`.
@@ -23,12 +23,12 @@ use common::{Scratch, have, instance_setup_bin};
 /// Returns the root the files landed in.
 fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
     if !have("systemd-tmpfiles") {
-        eprintln!("skipping: systemd-tmpfiles not present");
+        skip("systemd-tmpfiles not present");
         return None;
     }
     let bin = instance_setup_bin();
     if !bin.exists() {
-        eprintln!("skipping: {} not built", bin.display());
+        skip(&format!("{} not built", bin.display()));
         return None;
     }
 
