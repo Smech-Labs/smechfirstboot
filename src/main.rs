@@ -101,14 +101,8 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Mode::RunCommands => run_commands(&args),
 
         Mode::Dump => match acquire_seed(&args)? {
-            Some((seed, held)) => {
+            Some(seed) => {
                 print!("{}", seed.summary());
-                // Unmount explicitly rather than letting Drop do it silently:
-                // a seed left mounted is what PLAN.md 9 says must not outlive
-                // the run, so a failure to release it is worth an exit code.
-                if let Some(held) = held {
-                    held.unmount()?;
-                }
                 Ok(ExitCode::SUCCESS)
             }
             None => {
@@ -122,13 +116,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 }
 
-/// Locate a seed and read its documents.
-///
-/// Returns the mount guard alongside the seed so the caller controls when the
-/// seed is unmounted. The documents are already read into memory by then, so
-/// dropping it immediately would be correct too -- but returning it keeps the
-/// lifetime explicit rather than relying on that staying true.
-fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)>> {
+/// Locate a seed and read its documents. A mounted seed is unmounted before
+/// this returns.
+fn acquire_seed(args: &Args) -> io::Result<Option<Seed>> {
     // Explicit document files win over everything, including a named config
     // drive: they are the narrowest thing the operator can have meant. Both
     // were parsed and documented in --help from the start and neither was ever
@@ -168,8 +158,7 @@ fn acquire_seed(args: &Args) -> io::Result<Option<(Seed, Option<mount::Mounted>)
                 layout.label(),
                 device.display()
             );
-            let (seed, held) = acquire_from(&device, &args.root)?;
-            return Ok(Some((seed, held)));
+            return acquire_from(&device, &args.root).map(Some);
         }
 
         if start.elapsed() >= timeout {
@@ -201,44 +190,45 @@ fn seed_wait(args: &Args) -> Duration {
 ///
 /// The layout is reported as NoCloud because it decides nothing here -- it
 /// selects document *paths* within a seed tree, and these paths came from the
-/// operator. Nothing is mounted, so there is no guard to return.
-fn acquire_from_files(args: &Args) -> io::Result<(Seed, Option<mount::Mounted>)> {
+/// operator.
+fn acquire_from_files(args: &Args) -> io::Result<Seed> {
     let user_data = match &args.seed.user_data_file {
         Some(path) => Some(std::fs::read(path).map_err(atomic::at(path))?),
         None => None,
     };
-    Ok((
-        Seed {
-            layout: Layout::NoCloud,
-            meta_data: None,
-            user_data,
-            network_config: None,
-        },
-        None,
-    ))
+    Ok(Seed {
+        layout: Layout::NoCloud,
+        meta_data: None,
+        user_data,
+        network_config: None,
+    })
 }
 
 /// Read a seed from `path`, which may be an already-unpacked directory or a
 /// block device / image file to mount.
-fn acquire_from(path: &Path, root: &Path) -> io::Result<(Seed, Option<mount::Mounted>)> {
+fn acquire_from(path: &Path, root: &Path) -> io::Result<Seed> {
     if path.is_dir() {
-        let seed = Seed::detect(path)?.ok_or_else(|| {
+        return Seed::detect(path)?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{}: no seed documents found", path.display()),
             )
-        })?;
-        return Ok((seed, None));
+        });
     }
 
+    // Unmounted as soon as the documents are in memory (PLAN.md 9), and a
+    // failure to release it is an error, not something Drop swallows.
     let held = mount::Mounted::new(path, &root.join(MOUNTPOINT))?;
-    let seed = Seed::detect(held.path())?.ok_or_else(|| {
+    let seed = Seed::detect(held.path());
+    let unmounted = held.unmount();
+    let seed = seed?;
+    unmounted?;
+    seed.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{}: mounted, but carries no seed documents", path.display()),
         )
-    })?;
-    Ok((seed, Some(held)))
+    })
 }
 
 /// Read the seed, map it, write the result.
@@ -248,23 +238,16 @@ fn acquire_from(path: &Path, root: &Path) -> io::Result<(Seed, Option<mount::Mou
 /// the boot, and no output is written until the whole document has parsed --
 /// so a parse error cannot leave a half-applied user record.
 fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let Some((seed, held)) = acquire_seed(args)? else {
+    let Some(mut seed) = acquire_seed(args)? else {
         // Not an error. An instance booted with no seed attached is a normal
         // thing, and PLAN.md 5.3 has this running on every boot.
         eprintln!("<5>instance-setup: no seed found, nothing to do");
         return Ok(ExitCode::SUCCESS);
     };
 
-    let mut seed = seed;
     let user_data = seed.user_data.take();
     if seed.network_config.is_some() {
         eprintln!("<4>instance-setup: network-config present but not applied (not implemented yet, M9)");
-    }
-    // Release the seed before writing anything: the documents are in memory,
-    // and PLAN.md 9 wants a hostile filesystem unmounted at the first moment
-    // it is no longer needed.
-    if let Some(held) = held {
-        held.unmount()?;
     }
 
     let Some(user_data) = user_data else {
@@ -311,14 +294,10 @@ fn bake(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if !args.root.is_dir() {
         return Err(format!("--root {}: not a directory", args.root.display()).into());
     }
-    let (mut seed, held) = acquire_seed(args)?.ok_or("no seed found")?;
+    let mut seed = acquire_seed(args)?.ok_or("no seed found")?;
     let user_data = seed.user_data.take();
-    let network_config = seed.network_config.take();
-    if let Some(held) = held {
-        held.unmount()?;
-    }
 
-    if network_config.is_some() {
+    if seed.network_config.is_some() {
         return Err("network-config cannot be baked offline".into());
     }
     let user_data = user_data.ok_or("seed carries no user-data, nothing to bake")?;
@@ -614,8 +593,7 @@ mod tests {
         a.seed.user_data_file = Some(s.path("ud"));
         a.seed_timeout = Some(Duration::ZERO);
 
-        let (seed, held) = acquire_seed(&a).expect("acquire").expect("some seed");
-        assert!(held.is_none(), "a plain file is not mounted");
+        let seed = acquire_seed(&a).expect("acquire").expect("some seed");
         assert_eq!(
             seed.user_data.as_deref(),
             Some(&b"#cloud-config\nhostname: from-file\n"[..])
@@ -632,8 +610,7 @@ mod tests {
         a.seed.config_drive = Some(s.path("drive"));
         a.seed_timeout = Some(Duration::ZERO);
 
-        let (seed, held) = acquire_seed(&a).expect("acquire").expect("some seed");
-        assert!(held.is_none(), "an unpacked tree is not mounted");
+        let seed = acquire_seed(&a).expect("acquire").expect("some seed");
         assert_eq!(seed.layout, Layout::OpenStack);
     }
 
