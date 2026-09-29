@@ -67,14 +67,16 @@ were resolved with cargo 1.95 and cross-referenced against urlinux's 525-entry
 
 | candidate | deps | new `rust-*` recipes | note |
 |---|---|---|---|
-| `yaml-rust2` 0.11 | 7 | **3** | all safe Rust, no proc-macro |
+| `yaml-rust2` 0.11 | 7 (5 without `encoding`) | **3** (2) | all safe Rust, no proc-macro |
 | `saphyr` 0.0.11 | 19 | 6 | pulls a `syn` 3.x line; `0.0.x` breaks the planner, see below |
 | `serde_yaml_ng` 0.10 | 9 | 2 | pulls `unsafe-libyaml` |
 | `serde-saphyr` 1.0.1 | 15 | 8 | parser is a rebranded third-party fork |
 
-`yaml-rust2` wins. Its three additions are `arraydeque`, `encoding_rs`, and a
-`hashlink` 0.11 line beside the tree's 0.12. It brings no proc-macro into the
-closure and forces no version bump on any crate urlinux already pins.
+`yaml-rust2` wins. Built with `default-features = false` its additions are
+`arraydeque` and a `hashlink` 0.11 line beside the tree's 0.12; the default
+`encoding` feature only serves `YamlDecoder`, which this crate does not use,
+and would add `encoding_rs`. It brings no proc-macro into the closure and
+forces no version bump on any crate urlinux already pins.
 
 `saphyr` is the nominal `yaml-rust2` successor and was PLAN.md's first
 suggestion. It is rejected on two packaging grounds, both verified in the
@@ -137,16 +139,16 @@ the crate build graph.
 `Cargo.lock` -- is the authoritative closure. The lock retains `serde`,
 `serde_derive` and `syn` entries as unenabled optional deps; they are not
 reachable and are not planned. Confirmed by walking `resolve.nodes` from the
-root: 18 crates, no `syn`.
+root: 16 crates, no `syn`.
 
-Against urlinux's tree, those 18 classify as:
+Against urlinux's tree, those 16 classify as:
 
 | class | count | crates |
 |---|---|---|
-| new recipe | 4 | `arraydeque`, `encoding_rs`, `lexopt`, `yaml-rust2` |
+| new recipe | 3 | `arraydeque`, `lexopt`, `yaml-rust2` |
 | new semver line | 1 | `hashlink` 0.11 (tree has 0.12) |
 | version-up | 6 | `bitflags`, `libc`, `memchr`, `serde_core`, `serde_json`, `zmij` |
-| identical | 7 | `cfg-if`, `errno`, `foldhash`, `hashbrown`, `itoa`, `linux-raw-sys`, `rustix` |
+| identical | 6 | `errno`, `foldhash`, `hashbrown`, `itoa`, `linux-raw-sys`, `rustix` |
 
 `lexopt` is a new recipe here, not shared: PLAN.md 7 says ca-trust and flagger
 both took it, but neither is in the urlinux workspace lock, so it lands as a

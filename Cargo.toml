@@ -18,10 +18,9 @@ path = "src/main.rs"
 # binary that runs as root before sysusers. Same call ca-trust and flagger made.
 lexopt = "0.3"
 # YAML cloud-config, hand-mapped against the AST -- see docs/DESIGN.md section
-# 2. Chosen over saphyr and serde_yaml_ng on measured lock-closure cost: it
-# adds three crates urlinux does not already carry, brings no proc-macro into
-# the closure, and forces no version bump on a crate the tree already pins.
-yaml-rust2 = "0.11"
+# 2. Chosen over saphyr and serde_yaml_ng on measured lock-closure cost. The
+# default `encoding` feature only serves YamlDecoder and adds encoding_rs.
+yaml-rust2 = { version = "0.11", default-features = false }
 # systemd userdb records out, and meta_data.json in once M5 reads it.
 #
 # serde_json only, and deliberately not `serde` with `derive`: serde_derive
