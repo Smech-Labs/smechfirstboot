@@ -261,7 +261,10 @@ too, and that one is not cosmetic: the file is written through a \f[CR]tmpfiles\
 line whose leading fields are whitespace\-separated and have no escaping at
 all, so a space shifts every later field along by one and a newline ends the
 line and leaves the rest of the value standing as a directive of its own:
-any file, mode and owner the seed chose, created as root\.
+any file, mode and owner the seed chose, created as root\. For the same reason
+a path may not contain \f[CR]%\f[R], \f[CR]\e\f[R], \f[CR]"\f[R] or \f[CR]\(aq\f[R]: tmpfiles expands specifiers and
+decodes quotes and escapes in that field, so the file would land somewhere
+other than the path named\.
 .PP
 \f[CR]permissions\f[R] defaults to \f[CR]0644\f[R] and must be a quoted string of three or four
 octal digits\. An unquoted \f[CR]0600\f[R] is refused: YAML 1\.2 reads it as the decimal

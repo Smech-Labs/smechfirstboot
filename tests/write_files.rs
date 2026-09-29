@@ -139,3 +139,18 @@ fn leading_directories_are_created() {
         "leading directories were not created"
     );
 }
+
+#[test]
+fn a_path_tmpfiles_would_expand_or_unescape_writes_nothing() {
+    // Unrefused, `%H` became the build host's name and `\x2e\x2e` a `..`
+    // that the parser's check had already let past.
+    let seed = "#cloud-config\nwrite_files:\n  - path: /etc/x%H.conf\n    content: a\n  - path: '/etc/sub/\\x2e\\x2e/esc.conf'\n    content: b\n  - path: /etc/ok.conf\n    content: c\n";
+    let Some(s) = provision("literal", seed) else {
+        return;
+    };
+    let names: Vec<_> = std::fs::read_dir(s.path().join("root/etc"))
+        .expect("etc")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["ok.conf"]);
+}

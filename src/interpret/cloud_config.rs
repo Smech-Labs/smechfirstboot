@@ -425,9 +425,9 @@ impl CloudConfig {
         // directive of its own: an arbitrary file, mode and owner of the
         // seed's choosing, created by systemd-tmpfiles as root. Escaping the
         // *contents* (map.rs) is not enough on its own.
-        if !crate::map::is_single_tmpfiles_field(&w.path) {
+        if !crate::map::is_literal_tmpfiles_path(&w.path) {
             return Err(format!(
-                "path {:?} contains whitespace or a control character",
+                "path {:?} contains whitespace, a control character, or one of % \\ \" '",
                 w.path
             ));
         }
@@ -1086,6 +1086,18 @@ users:
             .expect("parse");
         assert!(cfg.write_files.is_empty());
         assert!(!cfg.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_path_tmpfiles_would_rewrite_is_refused() {
+        for path in ["/etc/x%H.conf", "/etc/y\\x41.conf", "/etc/\"q\"", "/etc/it's"] {
+            let cfg = CloudConfig::parse(&format!(
+                "write_files:\n  - path: {path:?}\n    content: hi\n"
+            ))
+            .expect("parse");
+            assert!(cfg.write_files.is_empty(), "{path} was accepted");
+            assert!(cfg.warnings[0].contains("one of %"), "{:?}", cfg.warnings);
+        }
     }
 
     /// `owner` reaches two more fields of the same line.

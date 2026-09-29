@@ -589,6 +589,9 @@ fn check_file_fields(path: &str, mode: &str, user: &str, group: &str) -> Result<
             return Err(format!("{what} {field:?} is not a single tmpfiles field"));
         }
     }
+    if !is_literal_tmpfiles_path(path) {
+        return Err(format!("path {path:?} contains a tmpfiles quote, escape or specifier"));
+    }
     // `0999` is digits, is not a mode, and costs the whole line. The parser
     // refuses it for `write_files`; enforcing it here means a keyword added
     // later cannot render one past this point either.
@@ -606,6 +609,13 @@ fn check_file_fields(path: &str, mode: &str, user: &str, group: &str) -> Result<
 /// point the line is rendered, so both call one rule rather than two copies.
 pub fn is_single_tmpfiles_field(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c.is_ascii_whitespace() || c.is_control())
+}
+
+/// tmpfiles unquotes, C-unescapes and specifier-expands the path field, so
+/// `%H` or `\x41` would name a different file than offline mode writes, and a
+/// quote fails the line. Refused rather than escaped: no real path needs them.
+pub fn is_literal_tmpfiles_path(s: &str) -> bool {
+    is_single_tmpfiles_field(s) && !s.contains(['%', '\\', '"', '\''])
 }
 
 /// Escape file contents for a `tmpfiles.d` argument field.
@@ -1331,6 +1341,18 @@ mod tests {
         assert!(tmpfiles_file_line_owned("/etc/a", "0644", "ro ot", "root", "x").is_err());
         assert!(tmpfiles_file_line_owned("/etc/a", "0644", "root", "", "x").is_err());
         assert!(tmpfiles_file_line("/etc/a", "0644", "x").is_ok());
+        for path in ["/etc/%H", "/etc/\\x41", "/etc/\"a\"", "/etc/'a'"] {
+            assert!(tmpfiles_file_line(path, "0644", "x").is_err(), "{path}");
+            assert!(map_offline_file_refused(path), "{path}");
+        }
+    }
+
+    fn map_offline_file_refused(path: &str) -> bool {
+        let m = Mapped {
+            target: Target::Offline,
+            ..Mapped::default()
+        };
+        m.file(path, "0644", "x").is_err()
     }
 
     /// The drop-in filename is lowercased, so two names differing only in

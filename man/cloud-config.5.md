@@ -254,7 +254,10 @@ too, and that one is not cosmetic: the file is written through a `tmpfiles.d`
 line whose leading fields are whitespace-separated and have no escaping at
 all, so a space shifts every later field along by one and a newline ends the
 line and leaves the rest of the value standing as a directive of its own:
-any file, mode and owner the seed chose, created as root.
+any file, mode and owner the seed chose, created as root. For the same reason
+a path may not contain `%`, `\`, `"` or `'`: tmpfiles expands specifiers and
+decodes quotes and escapes in that field, so the file would land somewhere
+other than the path named.
 
 `permissions` defaults to `0644` and must be a quoted string of three or four
 octal digits. An unquoted `0600` is refused: YAML 1.2 reads it as the decimal
