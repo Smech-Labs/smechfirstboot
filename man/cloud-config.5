@@ -62,13 +62,15 @@ from 1000 in the order accounts appear, skipping anything \f[CR]/etc/passwd\f[R]
 and \f[CR]/etc/group\f[R] already use\. That makes the assignment a function of the
 seed plus the image, so the same seed produces the same uid on every boot
 \-\- which matters, because \f[CR]/home\f[R] outlives \f[CR]/run\f[R] and ownership is by
-number\.
+number\. An integer or a numeric string; anything else, or a value outside
+0 to 4294967294, refuses the account rather than allocating another id\.
 .TP
 \f[B]\f[CB]passwd\f[B]\f[R]
 A password \f[I]hash\f[R], never a plaintext password\.
 .TP
 \f[B]\f[CB]lock\-passwd\f[B]\f[R]
-Boolean, default true\. A locked account has no usable password\. An account
+Boolean, default true\. As in \f[CR]system\f[R], \f[CR]yes\f[R]/\f[CR]no\f[R]/\f[CR]on\f[R]/\f[CR]off\f[R] are read as
+cloud\-init reads them, and any other non\-boolean refuses the account\. A locked account has no usable password\. An account
 gets the supplied hash only when this is false\.
 .TP
 \f[B]\f[CB]ssh\-authorized\-keys\f[B]\f[R]

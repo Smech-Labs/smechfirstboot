@@ -63,13 +63,15 @@ A list of user definitions. Each entry is a mapping:
     and `/etc/group` already use. That makes the assignment a function of the
     seed plus the image, so the same seed produces the same uid on every boot
     -- which matters, because `/home` outlives `/run` and ownership is by
-    number.
+    number. An integer or a numeric string; anything else, or a value outside
+    0 to 4294967294, refuses the account rather than allocating another id.
 
 `passwd`
 :   A password *hash*, never a plaintext password.
 
 `lock-passwd`
-:   Boolean, default true. A locked account has no usable password. An account
+:   Boolean, default true. As in `system`, `yes`/`no`/`on`/`off` are read as
+    cloud-init reads them, and any other non-boolean refuses the account. A locked account has no usable password. An account
     gets the supplied hash only when this is false.
 
 `ssh-authorized-keys`

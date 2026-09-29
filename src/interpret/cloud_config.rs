@@ -321,19 +321,19 @@ impl CloudConfig {
             // key twice. No key here has a meaningful underscore.
             let matched = key.replace('_', "-");
             match matched.as_str() {
-                "name" => u.name = value.as_str().unwrap_or_default().to_string(),
-                "uid" => u.uid = small_id(value),
-                "gid" => u.gid = small_id(value),
+                "name" => u.name = req_str(key, value)?,
+                "uid" => u.uid = Some(req_id(key, value)?),
+                "gid" => u.gid = Some(req_id(key, value)?),
                 "gecos" => u.gecos = non_empty(value),
                 "homedir" => u.homedir = non_empty(value),
                 "shell" => u.shell = non_empty(value),
                 "primary-group" => u.primary_group = non_empty(value),
                 "groups" => u.groups = string_list(value),
                 "passwd" => u.passwd = non_empty(value),
-                "lock-passwd" => u.lock_passwd = value.as_bool().unwrap_or(true),
+                "lock-passwd" => u.lock_passwd = req_bool(key, value)?,
                 "ssh-authorized-keys" => u.ssh_authorized_keys = string_or_list(value),
                 "sudo" => u.sudo = string_or_list(value),
-                "system" => u.system = value.as_bool().unwrap_or(false),
+                "system" => u.system = req_bool(key, value)?,
                 // Everything ucd accepted but that has no systemd user record
                 // equivalent. Accepted silently rather than warned about: they
                 // are valid cloud-config, and warning per user per key would
@@ -376,8 +376,8 @@ impl CloudConfig {
         for (key, value) in map {
             let Some(key) = key.as_str() else { continue };
             match key {
-                "path" => w.path = value.as_str().unwrap_or_default().to_string(),
-                "content" => w.content = value.as_str().unwrap_or_default().to_string(),
+                "path" => w.path = req_str(key, value)?,
+                "content" => w.content = req_str(key, value)?,
                 // YAML 1.2 reads unquoted `0600` as the integer 600, and cloud-init
                 // (YAML 1.1) takes it as octal: guessing either way can widen a
                 // secret, so only a string is a mode.
@@ -472,7 +472,7 @@ impl CloudConfig {
                 return Err("a non-string key".into());
             };
             match key {
-                "name" => r.name = value.as_str().unwrap_or_default().to_string(),
+                "name" => r.name = req_str(key, value)?,
                 "url" => r.url = non_empty(value),
                 "path" => r.path = non_empty(value),
                 "tuf_root" => r.tuf_root = non_empty(value),
@@ -571,11 +571,38 @@ fn refuse_aliases(input: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A uid or gid from the seed. Out-of-range values are dropped rather than
-/// truncated: a seed asking for uid 2^40 is malformed, and silently wrapping
-/// it into a valid id would assign an account somebody else's number.
-fn small_id(value: &Yaml) -> Option<u32> {
-    u32::try_from(value.as_i64()?).ok()
+fn req_str(key: &str, value: &Yaml) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{key}: expected a string"))
+}
+
+/// cloud-init reads YAML 1.1, where `no` and `on` are booleans; YAML 1.2
+/// makes them strings, and `lock_passwd: no` must still unlock.
+fn req_bool(key: &str, value: &Yaml) -> Result<bool, String> {
+    if let Some(b) = value.as_bool() {
+        return Ok(b);
+    }
+    match value.as_str().map(str::to_ascii_lowercase).as_deref() {
+        Some("true" | "yes" | "on") => Ok(true),
+        Some("false" | "no" | "off") => Ok(false),
+        _ => Err(format!("{key}: expected a boolean")),
+    }
+}
+
+/// A uid or gid. Refused rather than dropped when out of range or mistyped:
+/// allocating a different id silently puts the wrong owner on a persistent
+/// /home. 4294967295 is (uid_t)-1 and never an id.
+fn req_id(key: &str, value: &Yaml) -> Result<u32, String> {
+    let n = match value {
+        Yaml::Integer(n) => Some(*n),
+        Yaml::String(s) => s.parse().ok(),
+        _ => None,
+    };
+    n.and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n != u32::MAX)
+        .ok_or_else(|| format!("{key}: expected an integer 0..=4294967294"))
 }
 
 /// A user or group name the seed supplied.
@@ -890,6 +917,48 @@ users:
             assert_eq!(c.ssh_authorized_keys, [want.as_str()]);
             assert_eq!(c.users[0].ssh_authorized_keys, [want.as_str()]);
         }
+    }
+
+    #[test]
+    fn a_mistyped_user_value_refuses_the_account() {
+        for (kv, what) in [
+            ("uid: -5", "uid"),
+            ("uid: 4294967295", "uid"),
+            ("gid: [1]", "gid"),
+            ("uid: \"x\"", "uid"),
+            ("lock_passwd: maybe", "lock_passwd"),
+            ("system: 1", "system"),
+        ] {
+            let c = parse(&format!("users:\n  - name: op\n    {kv}\n"));
+            assert!(c.users.is_empty(), "{kv} was accepted");
+            assert!(c.warnings[0].contains(what), "{kv}: {:?}", c.warnings);
+        }
+        let c = parse("users:\n  - name: 5\n");
+        assert!(c.warnings[0].contains("name: expected a string"), "{:?}", c.warnings);
+    }
+
+    #[test]
+    fn yaml_1_1_booleans_and_numeric_ids_read_as_cloud_init_reads_them() {
+        let c = parse(
+            "users:\n  - name: op\n    passwd: '$y$x'\n    lock_passwd: no\n    system: Yes\n    uid: \"1001\"\n    gid: 1002\n",
+        );
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        let u = &c.users[0];
+        assert!(!u.lock_passwd);
+        assert!(u.system);
+        assert_eq!((u.uid, u.gid), (Some(1001), Some(1002)));
+    }
+
+    #[test]
+    fn a_non_string_content_or_path_refuses_the_entry() {
+        for entry in ["path: /etc/a\n    content: 12345", "path: [a]\n    content: hi"] {
+            let c = parse(&format!("write_files:\n  - {entry}\n"));
+            assert!(c.write_files.is_empty(), "{entry}");
+            assert!(c.warnings[0].contains("expected a string"), "{:?}", c.warnings);
+        }
+        let c = parse("repos:\n  - name: 5\n    path: /srv/r\n");
+        assert!(c.repos.is_empty());
+        assert!(c.warnings[0].contains("name: expected a string"), "{:?}", c.warnings);
     }
 
     #[test]
