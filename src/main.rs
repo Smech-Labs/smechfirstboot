@@ -11,6 +11,8 @@
 //! Seed in, credentials out, no side effects beyond the credential store.
 //! See PLAN.md and docs/DESIGN.md.
 
+#![forbid(unsafe_code)]
+
 mod args;
 mod atomic;
 mod datasource;
@@ -19,6 +21,8 @@ mod interpret;
 mod map;
 mod mount;
 mod offline;
+#[cfg(test)]
+mod property;
 mod repos;
 mod sink;
 #[cfg(test)]
