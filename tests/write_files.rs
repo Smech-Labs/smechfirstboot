@@ -15,7 +15,7 @@ mod common;
 
 use std::process::Command;
 
-use common::{Scratch, have, instance_setup_bin, skip};
+use common::{BIN, Scratch, have, skip};
 
 /// Run instance-setup over `user_data` into a staging root, then hand the
 /// `tmpfiles.extra` it produced to the real `systemd-tmpfiles --create`.
@@ -26,11 +26,6 @@ fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
         skip("systemd-tmpfiles not present");
         return None;
     }
-    let bin = instance_setup_bin();
-    if !bin.exists() {
-        skip(&format!("{} not built", bin.display()));
-        return None;
-    }
 
     let s = Scratch::new(tag);
     let seed = s.path().join("user-data");
@@ -39,7 +34,7 @@ fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
     let root = s.path().join("root");
     std::fs::create_dir_all(&root).expect("root");
 
-    let out = Command::new(&bin)
+    let out = Command::new(BIN)
         .arg("--root")
         .arg(&root)
         .arg("--seed-timeout")

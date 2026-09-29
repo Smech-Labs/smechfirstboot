@@ -19,7 +19,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Scratch, have, instance_setup_bin, skip};
+use common::{BIN, Scratch, have, skip};
 
 /// The iso9660 writer to use, whichever is installed.
 fn iso_tool() -> Option<&'static str> {
@@ -111,7 +111,7 @@ fn build_vfat(src: &Path, label: &str, out: &Path) -> bool {
 
 /// Run `--dump` against a path and return (success, stdout).
 fn dump(path: &Path) -> (bool, String) {
-    let out = Command::new(instance_setup_bin())
+    let out = Command::new(BIN)
         .arg("--dump")
         .arg("--openstack-config-drive")
         .arg(path)
@@ -135,7 +135,7 @@ fn dump_on_loop(root: &Path, image: &Path) -> std::process::Output {
         .expect("run losetup");
     assert!(lo.status.success(), "losetup: {}", String::from_utf8_lossy(&lo.stderr));
     let dev = String::from_utf8_lossy(&lo.stdout).trim().to_string();
-    let out = Command::new(instance_setup_bin())
+    let out = Command::new(BIN)
         .arg("--dump")
         .arg("--root")
         .arg(root)
@@ -300,7 +300,7 @@ fn a_failed_run_is_logged_at_err() {
     let s = Scratch::new("fatal");
     let ud = s.path().join("user-data");
     std::fs::write(&ud, "- not\n- a mapping\n").expect("write");
-    let out = Command::new(instance_setup_bin())
+    let out = Command::new(BIN)
         .arg("--root")
         .arg(s.path())
         .arg("-u")

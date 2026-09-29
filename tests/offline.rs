@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output};
 
-use common::{Scratch, have, instance_setup_bin, skip};
+use common::{BIN, Scratch, have, skip};
 
 const LIVE_INSTALL_SEED: &str = "#cloud-config
 hostname: box
@@ -26,13 +26,8 @@ users:
       - input
 ";
 
-fn run(args: &[&str]) -> Option<Output> {
-    let bin = instance_setup_bin();
-    if !bin.exists() {
-        skip(&format!("{} not built", bin.display()));
-        return None;
-    }
-    Some(Command::new(bin).args(args).output().expect("run"))
+fn run(args: &[&str]) -> Output {
+    Command::new(BIN).args(args).output().expect("run")
 }
 
 fn target(s: &Scratch) -> (String, String) {
@@ -63,9 +58,7 @@ fn owner_and_mode(p: &Path) -> (u32, u32, u32) {
 fn offline_without_a_root_is_refused() {
     let s = Scratch::new("offline-noroot");
     let (_, ud) = target(&s);
-    let Some(out) = run(&["--offline", "-u", &ud]) else {
-        return;
-    };
+    let out = run(&["--offline", "-u", &ud]);
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("--root"),
@@ -84,9 +77,7 @@ fn the_live_install_seed_bakes_with_real_ownership() {
     }
     let s = Scratch::new("offline-seed");
     let (root, ud) = target(&s);
-    let Some(out) = run(&["--offline", "--root", &root, "-u", &ud]) else {
-        return;
-    };
+    let out = run(&["--offline", "--root", &root, "-u", &ud]);
     let root = Path::new(&root);
 
     if !rustix::process::geteuid().is_root() {

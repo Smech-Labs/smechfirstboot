@@ -56,11 +56,5 @@ pub fn skip(why: &str) {
     eprintln!("skip: {why}");
 }
 
-/// The binary under test. The test binary sits in `target/<profile>/deps/`,
-/// so it is two levels up.
-pub fn instance_setup_bin() -> PathBuf {
-    let mut p = std::env::current_exe().expect("current_exe");
-    p.pop();
-    p.pop();
-    p.join("instance-setup")
-}
+/// Cargo builds the binary before any integration test and names it here.
+pub const BIN: &str = env!("CARGO_BIN_EXE_instance-setup");
