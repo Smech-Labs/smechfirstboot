@@ -32,20 +32,9 @@ const CREDSTORE_DIR_MODE: u32 = 0o700;
 /// read-only to root and nothing else.
 const CREDENTIAL_MODE: u32 = 0o400;
 
-/// Commands the seed asked for, as JSON: an array of argv arrays.
-///
-/// **Data, not a unit.** PLAN.md 3 says `runcmd` maps to "a generated oneshot
-/// unit", and that was tried first -- writing the unit into
-/// `/run/systemd/system` plus a `multi-user.target.wants` symlink, the way a
-/// generator does. It does not work, and it fails quietly: the unit loads as
-/// `enabled-runtime` and then sits at `inactive (dead)` forever, because
-/// `multi-user.target`'s dependencies were resolved when it was loaded at the
-/// start of the boot, long before this runs. A generator cannot help either --
-/// generators run before local storage, so the seed is not readable yet.
-///
-/// So the unit is static and ships in the image, enabled at install time when
-/// enabling still means something, and the seed supplies only its argument
-/// list. See docs/DESIGN.md 8.3.
+/// Commands the seed asked for, as an array of argv arrays. Data for the
+/// static instance-setup-commands.service, not a unit: a unit written this
+/// late in boot is never started (DESIGN.md 8.3).
 const COMMAND_FILE: &str = "run/instance-setup/commands.json";
 
 pub struct Sink {
@@ -88,13 +77,8 @@ impl Sink {
         Ok(path)
     }
 
-    /// Write everything the mapping layer produced.
-    ///
-    /// The `tmpfiles.extra` lines are aggregated into one credential because
-    /// systemd imports a credential of that *name*, not a directory of them --
-    /// writing one per keyword would leave only the last.
-    ///
-    /// Returns the paths written, for logging.
+    /// Write everything the mapping layer produced; returns the paths written.
+    /// `tmpfiles.extra` is one credential name, so its lines are aggregated.
     pub fn apply(&self, outputs: &[Output]) -> io::Result<Vec<PathBuf>> {
         let mut written = Vec::new();
         let mut tmpfiles = String::new();

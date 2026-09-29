@@ -89,10 +89,8 @@ pub fn user_record(user: &User, uid: u32, gid: u32, extra_keys: &[String]) -> St
         .chain(extra_keys.iter())
         .collect();
     if !keys.is_empty() {
-        // A flat array of key lines. Not an object keyed by user name -- that
-        // shape was tried and rejected outright by `userdbctl load-credentials`
-        // with "JSON field 'sshAuthorizedKeys' is not an array", which also
-        // failed every *other* record in the same run. See DESIGN.md 8.1.
+        // A flat array: load-credentials rejects any other shape, and fails
+        // every other record in the run with it (DESIGN.md 8.1).
         privileged.insert("sshAuthorizedKeys".into(), json!(keys));
     }
 

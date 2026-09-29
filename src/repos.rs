@@ -33,14 +33,8 @@ const PKG_DIR: &str = "/etc/pkg";
 /// First line of every drop-in this writes, so a later run can tell its own.
 const HEADER: &str = "# Written by instance-setup from the instance seed.";
 
-/// A repository name is used unquoted as part of a filename, so it is the one
-/// field in a seed that can escape the directory it is meant to land in.
-///
-/// `pkg-repos.d(5)` only requires it to be non-empty. That is not enough here:
-/// the seed is unauthenticated (PLAN.md 9) and `name: ../../../etc/passwd`
-/// would otherwise render a `tmpfiles.d` line that overwrites an arbitrary
-/// file as root. Restrict rather than sanitise -- a rejected name is visible
-/// in the log, a silently rewritten one is not.
+/// The name becomes part of a filename, so it is restricted, not sanitised:
+/// `../../etc/passwd` would otherwise be a file written as root.
 pub fn is_valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')

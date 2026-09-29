@@ -130,14 +130,9 @@ pub struct Group {
     pub members: Vec<String>,
 }
 
-/// One `pkg` repository, as `pkg-repos.d(5)` describes it.
-///
-/// The field names are the drop-in's key names, with one deliberate
-/// difference: on disk `tuf_root` is a *path* to the trust anchor, and here it
-/// is the anchor's *content*. A seed cannot name a file that does not exist on
-/// the target yet, so it carries the bytes and `repos.rs` decides where they
-/// land. See the man page's TRUST ANCHORS section for why the anchor must
-/// arrive out-of-band like this rather than being fetched.
+/// One `pkg` repository, with `pkg-repos.d(5)`'s key names, except that
+/// `tuf_root` is the anchor's content rather than a path: the file does not
+/// exist on the target yet, so `repos.rs` decides where it lands.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Repo {
     pub name: String,
@@ -309,13 +304,8 @@ impl CloudConfig {
 
         for (key, value) in map {
             let Some(key) = key.as_str() else { continue };
-            // cloud-config spells the multi-word user keys with underscores
-            // (`lock_passwd`, `ssh_authorized_keys`); ucd's documents used
-            // hyphens. Both are in the wild, the top-level keys already take
-            // either, and an unrecognised key fails the whole record -- so a
-            // seed written to the canonical spelling lost its account to a
-            // warning nobody was reading. Normalise instead of listing every
-            // key twice. No key here has a meaningful underscore.
+            // cloud-config writes `lock_passwd`, ucd wrote `lock-passwd`; both
+            // are in the wild. No key here has a meaningful underscore.
             let matched = key.replace('_', "-");
             match matched.as_str() {
                 "name" => u.name = req_str(key, value)?,
@@ -434,13 +424,8 @@ impl CloudConfig {
         if w.path.split('/').any(|c| c == "..") {
             return Err(format!("path {:?} contains a .. component", w.path));
         }
-        // The path is a *field* of the tmpfiles line, not its argument.
-        // Fields are whitespace-separated and there is no escaping for them:
-        // a space shifts every later field along by one, and a newline ends
-        // the line outright and leaves the rest of the value standing as a
-        // directive of its own: an arbitrary file, mode and owner of the
-        // seed's choosing, created by systemd-tmpfiles as root. Escaping the
-        // *contents* (map.rs) is not enough on its own.
+        // A tmpfiles field has no escaping: whitespace shifts the fields and a
+        // newline starts a directive of the seed's choosing, run as root.
         if !crate::map::is_literal_tmpfiles_path(&w.path) {
             return Err(format!(
                 "path {:?} contains whitespace, a control character, or one of % \\ \" '",
@@ -603,18 +588,9 @@ fn req_id(key: &str, value: &Yaml) -> Result<u32, String> {
         .ok_or_else(|| format!("{key}: expected an integer 0..=4294967294"))
 }
 
-/// A user or group name the seed supplied.
-///
-/// The name becomes a credential *filename* (`userdb.user.<name>`) and, for
-/// `sudo`, a path under `/etc/sudoers.d/`. The sink rejects a name that would
-/// escape its directory too, but it does so mid-write: by then the earlier
-/// records are on disk, and the aggregated `tmpfiles.extra`, carrying every
-/// other keyword in the seed, is not. Rejecting it here keeps a bad name to a
-/// warning and a skip, which is how every other malformed entry is handled.
-///
-/// The charset is the portable one `useradd`(8) accepts, without the trailing
-/// `$` that only means something for machine accounts. 32 is `useradd`'s own
-/// limit and systemd's `NAME_MAX` for a user name is not larger.
+/// A user or group name, which becomes a credential filename and a sudoers.d
+/// path. Checked here so a bad one is a warning and a skip, not a sink error
+/// halfway through writing. `useradd`(8)'s portable charset and 32-byte limit.
 fn valid_account_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32

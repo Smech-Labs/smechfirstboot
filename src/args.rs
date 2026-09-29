@@ -93,14 +93,9 @@ pub enum Mode {
 /// than a datasource.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SeedSource {
-    /// `--openstack-config-drive`. A block device, an image file, or an
-    /// unpacked directory.
-    ///
-    /// `ucd` made the path optional (`--openstack-config-drive [p]`). Not
-    /// carried over: the bare form meant "search by label as usual", which is
-    /// what omitting the flag already does, and an optional value cannot be
-    /// written `--flag value` -- only `--flag=value` -- so the form everyone
-    /// reaches for first would silently parse as a stray positional argument.
+    /// `--openstack-config-drive`: a block device or an unpacked directory.
+    /// The path is required, unlike ucd's: an optional value only parses as
+    /// `--flag=value`, and `--flag value` would become a stray positional.
     pub config_drive: Option<PathBuf>,
     pub user_data_file: Option<PathBuf>,
 }

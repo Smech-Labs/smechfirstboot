@@ -358,20 +358,9 @@ fn map_hostname(cfg: &CloudConfig, m: &mut Mapped) {
     ]));
 }
 
-/// `write_files` -> one `tmpfiles.extra` line per file.
-///
-/// The keyword exists for configuration with no record type and no keyword of
-/// its own. The case that drove it: gdm reads exactly `/etc/gdm/custom.conf`
-/// and has no drop-in directory, so pointing it at an autologin account is
-/// otherwise inexpressible from a seed.
-///
-/// `f+` creates leading directories, verified against systemd-tmpfiles rather
-/// than assumed -- which matters because a seed naming a path under a
-/// directory no package ships would otherwise produce nothing at all, exit 0,
-/// and no warning.
-///
-/// A file that cannot be written is warned about and the rest still go. PLAN.md
-/// 9: fail loud, boot anyway.
+/// `write_files` -> one `tmpfiles.extra` line per file; `f+` creates leading
+/// directories. A file that cannot be written is a warning, and the rest
+/// still go (PLAN.md 9).
 fn map_write_files(cfg: &CloudConfig, m: &mut Mapped) {
     for w in &cfg.write_files {
         // cloud-init's owner is "user:group"; a bare name means that user and
@@ -456,20 +445,9 @@ pub enum SudoersCheck {
     Invalid(String),
 }
 
-/// Validate a sudoers drop-in before it is written (PLAN.md 12 decision 1).
-///
-/// The seed supplies raw sudoers lines, as `ucd` accepted, so the content is
-/// unauthenticated and arbitrary. `visudo -c` is the only real parser for it.
-///
-/// The file is staged with a restrictive mode and removed straight away:
-/// visudo needs a real path, and the body may name accounts an operator would
-/// rather not leave lying about.
-///
-/// Created `O_EXCL|O_NOFOLLOW` at 0600 rather than written with
-/// `std::fs::write`. This runs as root, the name is predictable from a pid,
-/// and a plain create follows a symlink somebody else planted, truncating
-/// whatever it points at. `O_EXCL` also means the mode is right from the first
-/// byte rather than one chmod later.
+/// Validate a sudoers drop-in with `visudo -c` before it is written (PLAN.md
+/// 12 decision 1). Staged `O_EXCL|O_NOFOLLOW` at 0600: this runs as root and
+/// the name is predictable, so a plain create would follow a planted symlink.
 fn check_sudoers(body: &str) -> SudoersCheck {
     use std::io::Write;
 
@@ -529,39 +507,14 @@ fn visudo() -> &'static str {
         .unwrap_or("visudo")
 }
 
-/// The largest argument `systemd-tmpfiles` will accept, after escaping.
-///
-/// Measured, not guessed: tmpfiles runs the argument through specifier
-/// expansion with a `PATH_MAX`-sized buffer, so 4095 bytes is written and 4096
-/// fails the whole line with "Failed to substitute specifiers in argument:
-/// File name too long". Checked against systemd 258; the buffer is `PATH_MAX`
-/// in every version that has had this code.
-///
-/// This is a real ceiling on what `tmpfiles.extra` can carry as a sink. A TUF
-/// root.json with one key measures under 1KB, so realistic trust anchors fit
-/// with room to spare -- but a seed can always supply something bigger, and
-/// the failure it would otherwise hit is a line that silently does nothing.
+/// The largest argument `systemd-tmpfiles` accepts after escaping: specifier
+/// expansion uses a `PATH_MAX` buffer, and a longer one silently drops the
+/// line (measured on systemd 258).
 const TMPFILES_ARG_MAX: usize = 4095;
 
-/// A `tmpfiles.d` line creating a file with the given contents.
-///
-/// `f+` truncates and rewrites an existing file, where plain `f` leaves it
-/// alone: the seed is the source of truth on every boot (PLAN.md 5.3). It
-/// refreshes only the files the seed still names; [`revoke_stale`] removes
-/// the rest.
-///
-/// `Err` carries a reason for the caller to warn with. Contents that do not
-/// fit are the caller's problem to report, because a line dropped here is a
-/// file that never appears, and PLAN.md 9 wants that loud.
-#[cfg(test)]
-fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> Result<String, String> {
-    tmpfiles_file_line_owned(path, mode, "root", "root", contents)
-}
-
-/// As [`tmpfiles_file_line`], for content whose owner the seed chose.
-///
-/// Only `write_files` needs this. Everything else this file emits is system
-/// configuration that belongs to root by definition.
+/// An `f+` line: it rewrites an existing file, since the seed is the source of
+/// truth every boot (PLAN.md 5.3); [`revoke_stale`] removes what it no longer
+/// names. `Err` is a reason to warn with: a dropped line is a missing file.
 fn tmpfiles_file_line_owned(
     path: &str,
     mode: &str,
@@ -628,18 +581,10 @@ pub fn is_literal_tmpfiles_path(s: &str) -> bool {
     is_single_tmpfiles_field(s) && !s.contains(['%', '\\', '"', '\''])
 }
 
-/// Escape file contents for a `tmpfiles.d` argument field.
-///
-/// Two separate decoders run over this field and both have to be satisfied:
-///
-/// - systemd-tmpfiles decodes C-style escapes, so a literal backslash has to
-///   be doubled or it silently becomes something else. Order matters:
-///   backslash first, or the escapes introduced below get re-escaped.
-/// - It then runs **specifier expansion**, where `%` introduces a specifier.
-///   An unknown one does not warn: the line is dropped, `systemd-tmpfiles`
-///   still exits 0, and no file appears. Verified against systemd 258 with a
-///   sudoers body containing `%wheel`, which is entirely ordinary syntax.
-///   `%%` is the literal.
+/// Escape file contents for the argument field, which tmpfiles C-unescapes
+/// and then specifier-expands. Backslash goes first so the introduced escapes
+/// are not doubled; `%` is doubled because an unknown specifier drops the line
+/// with exit 0 (`%wheel` in sudoers).
 fn escape_tmpfiles(s: &str) -> String {
     let escaped = s
         .replace('\\', "\\\\")
@@ -664,6 +609,10 @@ fn escape_tmpfiles(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::interpret::cloud_config::CloudConfig;
+
+    fn tmpfiles_file_line(path: &str, mode: &str, contents: &str) -> Result<String, String> {
+        tmpfiles_file_line_owned(path, mode, "root", "root", contents)
+    }
 
     fn map_str(s: &str) -> Mapped {
         // A root with no /etc/passwd: allocation starts clean at 1000, which

@@ -45,37 +45,16 @@ use datasource::{Layout, Seed};
 /// test and in offline mode.
 const MOUNTPOINT: &str = "run/instance-setup/seed";
 
-/// How long to wait for a seed device to appear before concluding there is
-/// none, and how often to look.
-///
-/// This unit is `After=local-fs.target`, and `local-fs.target` is *not*
-/// ordered after udev finishes coldplug -- observed in a real boot,
-/// `systemd-udev-trigger.service` completes after it. So the by-label symlink
-/// may not exist yet at the instant we first look.
-///
-/// The window is worst on an image with no initramfs (urlinux runs `NoInitrd`)
-/// whose block driver is a module: nothing autoloads it until udev processes
-/// the coldplug event. Making the driver builtin shrinks the window; only
-/// waiting closes it. Doing both is the belt and braces this deserves, because
-/// the failure mode is a silent no-seed boot on a locked-root instance.
-///
-/// The cost is paid only when there is genuinely no seed, which is why it is
-/// seconds rather than a minute, and why `--seed-timeout 0` exists for images
-/// that never carry one.
+/// How long to wait for a seed device, and how often to look.
+/// `local-fs.target` is not ordered after udev coldplug, so the by-label link
+/// may not exist yet on the first look; see DESIGN.md section 9.
 const SEED_WAIT_DEFAULT: Duration = Duration::from_secs(5);
 const SEED_POLL: Duration = Duration::from_millis(100);
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The credential the ordering probe writes: a `tmpfiles.d` line that creates a
-/// marker file.
-///
-/// `tmpfiles.extra` is the right probe because `systemd-tmpfiles-setup.service`
-/// already carries `ImportCredential=tmpfiles.*` in stock systemd. So the
-/// marker existing after a boot proves the whole chain end to end -- we ran
-/// early enough, the credential landed in the store, and an *unmodified*
-/// consumer unit picked it up -- which is exactly the property PLAN.md 5.1
-/// says must never require patching a unit to obtain.
+/// The ordering probe's credential: a stock, unmodified consumer creating the
+/// marker proves the whole chain end to end (PLAN.md 5.1).
 const PROBE_CREDENTIAL: &str = "tmpfiles.extra";
 const PROBE_MARKER: &str = "/run/instance-setup-ordering-probe";
 
@@ -132,19 +111,11 @@ fn acquire_seed_with(
     args: &Args,
     lookup: impl Fn(&[&str]) -> Vec<Option<std::path::PathBuf>>,
 ) -> io::Result<Option<Seed>> {
-    // Explicit document files win over everything, including a named config
-    // drive: they are the narrowest thing the operator can have meant. Both
-    // were parsed and documented in --help from the start and neither was ever
-    // read here, so `--user-data-file` silently searched by label and reported
-    // "no seed found" -- the worst shape a dead flag can take, since the
-    // message describes a real condition and gives no hint the flag was
-    // ignored.
+    // Explicit files win over a named drive, which wins over searching.
     if args.seed.user_data_file.is_some() {
         return acquire_from_files(args).map(Some);
     }
 
-    // An explicitly named tree or device wins over searching, as it did in ucd:
-    // it is the image-build and debugging path, not a datasource.
     if let Some(explicit) = args.seed.config_drive.as_ref() {
         return acquire_from(explicit, &args.root).map(Some);
     }

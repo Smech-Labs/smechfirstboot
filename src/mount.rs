@@ -31,14 +31,9 @@ const FILESYSTEMS: [&str; 2] = ["iso9660", "vfat"];
 const ISO9660_MAGIC: &[u8; 5] = b"CD001";
 const ISO9660_MAGIC_OFFSET: u64 = 16 * 2048 + 1;
 
-/// Order the mount attempts so the likely type comes first.
-///
-/// Every attempt is still made, so a wrong guess costs nothing but an extra
-/// syscall -- this is not detection, it is ordering. It exists because a failed
-/// iso9660 mount makes the kernel log "ISOFS: Unable to identify CD-ROM
-/// format" at every boot with a vfat seed, and the unit puts that on the
-/// console, which on a locked-root instance is the operator's only window. A
-/// spurious error there costs more than this function does.
+/// Order the mount attempts so the likely type comes first. Every type is
+/// still tried; this only keeps a failed iso9660 probe from printing "ISOFS:
+/// Unable to identify CD-ROM format" on the console at every vfat boot.
 fn attempt_order(device: &Path) -> [&'static str; 2] {
     let [iso, fat] = FILESYSTEMS;
     if looks_like_iso9660(device) {

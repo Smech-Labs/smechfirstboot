@@ -125,14 +125,8 @@ impl Seed {
     }
 }
 
-/// The most any one seed document may be.
-///
-/// The documents come off a mounted, attacker-supplied filesystem, and this
-/// runs in sysinit with the rest of the boot serialized behind it: an
-/// unbounded `read` lets a seed decide how much memory PID 1's child
-/// allocates before swap exists. Real cloud-config is single-digit KB and the
-/// tmpfiles argument each `write_files` entry maps to caps at 4 KiB, so this
-/// is orders of magnitude above any legitimate seed.
+/// The most any one seed document may be, so the medium does not choose how
+/// much memory is allocated in sysinit. Real cloud-config is single-digit KB.
 const DOCUMENT_MAX: u64 = 4 * 1024 * 1024;
 
 /// Read a file that may legitimately not exist.
@@ -171,26 +165,9 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
-/// The device carrying `label`, if udev has published one.
-///
-/// Case-insensitive: the label an operator writes in lowercase often reaches
-/// the medium uppercased, because iso9660 volume identifiers are conventionally
-/// upper case and mkisofs will happily do that silently. Matching only the
-/// exact string is a no-seed boot that looks like no seed was attached.
-#[cfg(test)]
-fn device_for_label_in(dir: &Path, label: &str) -> Option<PathBuf> {
-    devices_for_labels_in(dir, &[label])
-        .into_iter()
-        .next()
-        .flatten()
-}
-
 /// The devices carrying `labels`, in the same order, from one scan.
-///
-/// The seed search polls for up to five seconds and has two labels to look
-/// for; scanning per label doubled the `getdents64` traffic for a directory
-/// that answers both in one pass. Positional so the caller keeps its own
-/// precedence rather than inheriting readdir order.
+/// Case-insensitive: mkisofs uppercases iso9660 volume ids, so an exact match
+/// on `cidata` is a no-seed boot.
 pub fn devices_for_labels(labels: &[&str]) -> Vec<Option<PathBuf>> {
     devices_for_labels_in(Path::new(BY_LABEL), labels)
 }
@@ -215,6 +192,13 @@ fn devices_for_labels_in(dir: &Path, labels: &[&str]) -> Vec<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device_for_label_in(dir: &Path, label: &str) -> Option<PathBuf> {
+        devices_for_labels_in(dir, &[label])
+            .into_iter()
+            .next()
+            .flatten()
+    }
     use crate::testutil::Scratch;
 
     /// The cap is on the seed's own documents, so the boundary is the part

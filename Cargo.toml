@@ -21,21 +21,10 @@ lexopt = "0.3"
 # 2. Chosen over saphyr and serde_yaml_ng on measured lock-closure cost. The
 # default `encoding` feature only serves YamlDecoder and adds encoding_rs.
 yaml-rust2 = { version = "0.11", default-features = false }
-# systemd userdb records out, and meta_data.json in once M5 reads it.
-#
-# serde_json only, and deliberately not `serde` with `derive`: serde_derive
-# 1.0.229 builds against syn 3, which would put a second major line of the
-# distro's heaviest proc-macro beside urlinux's syn 2.0.117 -- the same cost
-# saphyr was rejected for in docs/DESIGN.md section 2. Without it this crate's
-# entire dependency closure contains no proc-macro at all.
-#
-# The documents are hand-mapped from `serde_json::Value` instead. That is the
-# same call made for YAML, and it is the right one twice over here: the systemd
-# user record fails silently on a misspelled field, so those names are worth
-# writing out where a reader can check them against the spec.
+# Hand-mapped from Value, no serde derive: serde_derive would put a syn 3 line
+# beside the distro's syn 2 and a proc-macro into the closure (DESIGN.md 2).
 serde_json = "1"
-# mount(2), renameat, fsync. Siblings use rustix directly rather than
-# tempfile, whose `persist` does not fsync. `mount` is consumed from M2.
+# mount(2), renameat, fsync; tempfile's `persist` does not fsync.
 rustix = { version = "1", features = ["fs", "mount", "process"] }
 
 [profile.release]
