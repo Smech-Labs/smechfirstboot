@@ -137,12 +137,24 @@ const DOCUMENT_MAX: u64 = 4 * 1024 * 1024;
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use std::io::Read;
 
-    let f = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(crate::atomic::at(path)(e)),
+    use rustix::fs::{Mode, OFlags};
+
+    // The seed controls the filesystem: a symlink would read a host file and
+    // a FIFO would block the boot until the unit times out.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let f = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(fd) => std::fs::File::from(fd),
+        Err(e) if e == rustix::io::Errno::NOENT => return Ok(None),
+        Err(e) => return Err(crate::atomic::at(path)(e.into())),
     };
-    let size = f.metadata().map_err(crate::atomic::at(path))?.len();
+    let meta = f.metadata().map_err(crate::atomic::at(path))?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: not a regular file", path.display()),
+        ));
+    }
+    let size = meta.len();
     if size > DOCUMENT_MAX {
         return Err(io::Error::other(format!(
             "{}: {size} bytes exceeds the {DOCUMENT_MAX}-byte seed document limit",
@@ -319,6 +331,29 @@ mod tests {
             return;
         }
         assert!(Seed::detect(&s.0).is_err());
+    }
+
+    #[test]
+    fn a_symlinked_or_fifo_document_is_refused_promptly() {
+        let s = Scratch::new("special");
+        s.write("host-secret", b"root:x:0:0\n");
+        std::os::unix::fs::symlink(s.path("host-secret"), s.path("user-data")).expect("symlink");
+        let e = Seed::detect(&s.0).expect_err("symlink");
+        assert!(e.to_string().contains("user-data"), "{e}");
+
+        let f = Scratch::new("fifo");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            f.path("user-data"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("mkfifo");
+        let start = std::time::Instant::now();
+        let e = Seed::detect(&f.0).expect_err("fifo");
+        assert!(e.to_string().contains("not a regular file"), "{e}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]
