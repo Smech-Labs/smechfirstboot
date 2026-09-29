@@ -72,10 +72,12 @@ Boolean, default true\. A locked account has no usable password\. An account
 gets the supplied hash only when this is false\.
 .TP
 \f[B]\f[CB]ssh\-authorized\-keys\f[B]\f[R]
-A list of public key lines\.
+A list of public key lines, or one line\. A single line is never split on
+commas, which key options such as \f[CR]no\-pty,from="a,b"\f[R] use as syntax\.
 .TP
 \f[B]\f[CB]sudo\f[B]\f[R]
-A list of sudoers lines, or one line\. The account name is prepended
+A list of sudoers lines, or one line, never split on commas: a sudoers
+command list uses them\. The account name is prepended
 automatically, so \f[CR]ALL=(ALL) NOPASSWD:ALL\f[R] becomes
 \f[CR]<name> ALL=(ALL) NOPASSWD:ALL\f[R]\.
 .IP
@@ -131,7 +133,8 @@ groups:
 
 .SB "ssh_authorized_keys"
 .PP
-A list of public key lines, applied to the \f[I]first\f[R] account in \f[CR]users\f[R]\. With no
+A list of public key lines, or one line, applied to the \f[I]first\f[R] account in
+\f[CR]users\f[R]\. With no
 accounts to attach them to they are reported rather than silently dropped\.
 
 .SB "hostname, fqdn"

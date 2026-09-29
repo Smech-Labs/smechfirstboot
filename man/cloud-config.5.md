@@ -73,10 +73,12 @@ A list of user definitions. Each entry is a mapping:
     gets the supplied hash only when this is false.
 
 `ssh-authorized-keys`
-:   A list of public key lines.
+:   A list of public key lines, or one line. A single line is never split on
+    commas, which key options such as `no-pty,from="a,b"` use as syntax.
 
 `sudo`
-:   A list of sudoers lines, or one line. The account name is prepended
+:   A list of sudoers lines, or one line, never split on commas: a sudoers
+    command list uses them. The account name is prepended
     automatically, so `ALL=(ALL) NOPASSWD:ALL` becomes
     `<name> ALL=(ALL) NOPASSWD:ALL`.
 
@@ -128,7 +130,8 @@ groups:
 
 ### ssh_authorized_keys
 
-A list of public key lines, applied to the *first* account in `users`. With no
+A list of public key lines, or one line, applied to the *first* account in
+`users`. With no
 accounts to attach them to they are reported rather than silently dropped.
 
 ### hostname, fqdn

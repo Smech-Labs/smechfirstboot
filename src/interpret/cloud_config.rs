@@ -235,7 +235,7 @@ impl CloudConfig {
                 "repos" => cfg.parse_repos(value),
                 "write_files" => cfg.parse_write_files(value),
                 "ssh_authorized_keys" => {
-                    cfg.ssh_authorized_keys = string_list(value);
+                    cfg.ssh_authorized_keys = string_or_list(value);
                     if cfg.ssh_authorized_keys.is_empty() {
                         cfg.warnings
                             .push("ssh_authorized_keys: not a list of strings".into());
@@ -331,8 +331,8 @@ impl CloudConfig {
                 "groups" => u.groups = string_list(value),
                 "passwd" => u.passwd = non_empty(value),
                 "lock-passwd" => u.lock_passwd = value.as_bool().unwrap_or(true),
-                "ssh-authorized-keys" => u.ssh_authorized_keys = string_list(value),
-                "sudo" => u.sudo = string_list(value),
+                "ssh-authorized-keys" => u.ssh_authorized_keys = string_or_list(value),
+                "sudo" => u.sudo = string_or_list(value),
                 "system" => u.system = value.as_bool().unwrap_or(false),
                 // Everything ucd accepted but that has no systemd user record
                 // equivalent. Accepted silently rather than warned about: they
@@ -640,6 +640,18 @@ fn string_list(value: &Yaml) -> Vec<String> {
     }
 }
 
+/// As [`string_list`], but a scalar is one entry. A sudoers command list and
+/// ssh key options (`no-pty,from="a,b"`) carry commas as syntax.
+fn string_or_list(value: &Yaml) -> Vec<String> {
+    match value {
+        Yaml::String(s) => match s.trim() {
+            "" => Vec::new(),
+            t => vec![t.to_string()],
+        },
+        _ => string_list(value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,6 +870,26 @@ users:
         let c = parse("users:\n  - default\n  - name: op\n");
         assert_eq!(c.users.len(), 1);
         assert!(c.warnings[0].contains("default"), "{:?}", c.warnings);
+    }
+
+    /// Splitting these on commas cut a sudoers command list in two (visudo
+    /// then refused the drop-in) and stripped a key's restrictions.
+    #[test]
+    fn a_scalar_sudo_rule_or_key_is_one_entry() {
+        let rule = "ALL=(root) NOPASSWD: /usr/bin/systemctl, /usr/bin/journalctl";
+        let c = parse(&format!("users:\n  - name: op\n    sudo: \"{rule}\"\n"));
+        assert_eq!(c.users[0].sudo, [rule]);
+        for key in [
+            "no-port-forwarding,no-pty ssh-ed25519 AAAA op@host",
+            "from=\\\"a,b\\\" ssh-ed25519 AAAA op, at work",
+        ] {
+            let c = parse(&format!(
+                "ssh_authorized_keys: \"{key}\"\nusers:\n  - name: op\n    ssh_authorized_keys: \"{key}\"\n"
+            ));
+            let want = key.replace('\\', "");
+            assert_eq!(c.ssh_authorized_keys, [want.as_str()]);
+            assert_eq!(c.users[0].ssh_authorized_keys, [want.as_str()]);
+        }
     }
 
     #[test]
