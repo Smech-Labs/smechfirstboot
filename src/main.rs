@@ -217,8 +217,8 @@ fn acquire_from_files(args: &Args) -> io::Result<Seed> {
     })
 }
 
-/// Read a seed from `path`, which may be an already-unpacked directory or a
-/// block device / image file to mount.
+/// Read a seed from `path`, an already-unpacked directory or a block device
+/// to mount.
 fn acquire_from(path: &Path, root: &Path) -> io::Result<Seed> {
     if path.is_dir() {
         return Seed::detect(path)?.ok_or_else(|| {

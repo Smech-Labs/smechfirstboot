@@ -106,9 +106,11 @@ root. All of that is checked before anything is written.
 
 `--openstack-config-drive` *PATH*
 :   Process this config drive rather than searching by label. *PATH* may be a
-    block device, an image file, or an already-unpacked directory. The
-    directory form needs no privileges and is how the composition layer reads
-    a seed at image build time.
+    block device or an already-unpacked directory. The directory form needs
+    no privileges and is how the composition layer reads a seed at image
+    build time. An image file is not mounted directly, since **mount**(2)
+    takes a block device; attach it first with
+    `losetup --find --show --read-only` *FILE* and pass the loop device.
 
 `-u`, `--user-data-file` *FILE*
 :   Read user-data from *FILE* instead of from a seed device.

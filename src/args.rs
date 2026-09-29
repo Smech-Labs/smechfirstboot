@@ -39,8 +39,9 @@ MODES:
 SEED SOURCE:
     --openstack-config-drive PATH
                 Process this config drive rather than searching by filesystem
-                label. PATH may be a block device, an image file, or an
-                already-unpacked directory.
+                label. PATH may be a block device or an already-unpacked
+                directory. An image file must be attached first:
+                losetup --find --show --read-only FILE.
     -u, --user-data-file FILE
                 Read user-data from FILE instead of from a seed device.
 
