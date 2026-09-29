@@ -347,89 +347,49 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
         return;
     }
 
-    // Names that a consumes edge may legitimately point at: the ones this seed
-    // defines, plus the ones already configured on the target -- an image bake
-    // writes Base, and a seed adding Common on top of it is the ordinary case.
-    let mut known: Vec<String> = repos::configured_names(root);
-    for r in &cfg.repos {
-        known.push(r.name.clone());
-    }
+    let configured = repos::configured(root);
+    let mut kept: Vec<&cloud_config::Repo> = Vec::new();
+    let mut files: Vec<Vec<Output>> = Vec::new();
 
-    let mut written: Vec<&str> = Vec::new();
-
+    // Dropped rather than written through: each refusal is a load-time error
+    // in pkg, which refuses every later pkg command for every repository.
     for repo in &cfg.repos {
-        let invalid = if !repos::is_valid_name(&repo.name) {
-            Some(repos::Invalid::BadName)
-        } else if written.iter().any(|w| w.eq_ignore_ascii_case(&repo.name)) {
-            Some(repos::Invalid::Duplicate)
-        } else {
-            match (&repo.url, &repo.path) {
-                (Some(_), Some(_)) => Some(repos::Invalid::BothSources),
-                (None, None) => Some(repos::Invalid::NoSource),
-                (Some(_), None) if repo.tuf_root.is_none() => {
-                    Some(repos::Invalid::UrlWithoutAnchor)
-                }
-                (None, Some(_)) if repo.tuf_root.is_some() => {
-                    Some(repos::Invalid::AnchorWithoutUrl)
-                }
-                _ => repo
-                    .consumes
-                    .iter()
-                    .find(|c| !known.iter().any(|k| k == *c))
-                    .map(|c| repos::Invalid::DanglingConsume(c.clone())),
-            }
-        };
-
-        if let Some(invalid) = invalid {
-            // Dropped rather than written through. Every one of these is a
-            // load-time error in pkg, and a load-time error is not scoped to
-            // the drop-in that causes it -- it refuses every later pkg
-            // command. Writing a repository we know pkg will reject would
-            // cost the operator the working repositories too. Same reasoning
-            // as the visudo check above.
-            m.warn(format!(
-                "repos: {}: not configured: {}",
-                repo.name,
-                invalid.reason()
-            ));
+        if let Err(why) = repos::check(repo, &kept, &configured) {
+            m.warn(format!("repos: {}: not configured: {why}", repo.name));
             continue;
         }
-
-        // The anchor first: the drop-in names its path, and a drop-in whose
-        // tuf_root points at a file that does not exist is a load error.
-        let anchor = match &repo.tuf_root {
-            Some(content) => {
-                let path = repos::anchor_path(&repo.name);
-                match m.file(&path, "0644", content) {
-                    Ok(out) => {
-                        m.outputs.push(out);
-                        Some(path)
-                    }
-                    Err(why) => {
-                        m.warn(format!(
-                            "repos: {}: not configured, trust anchor not written: {why}",
-                            repo.name
-                        ));
-                        continue;
-                    }
-                }
+        // The anchor is rendered first so an anchor that cannot be written
+        // drops the repo here, before a consumer is validated against it.
+        let anchor = repo.tuf_root.as_ref().map(|content| {
+            let path = repos::anchor_path(&repo.name);
+            m.file(&path, "0644", content).map(|out| (out, path))
+        });
+        let (anchor_out, anchor_path) = match anchor {
+            Some(Ok((out, path))) => (Some(out), Some(path)),
+            Some(Err(why)) => {
+                m.warn(format!(
+                    "repos: {}: not configured, trust anchor not written: {why}",
+                    repo.name
+                ));
+                continue;
             }
-            None => None,
+            None => (None, None),
         };
-
         let dropin = repos::dropin_path(&repo.name, repo.priority);
-        match m.file(&dropin, "0644", &repos::render(repo, anchor.as_deref())) {
+        match m.file(&dropin, "0644", &repos::render(repo, anchor_path.as_deref())) {
             Ok(out) => {
-                m.outputs.push(out);
-                written.push(&repo.name);
+                kept.push(repo);
+                files.push(anchor_out.into_iter().chain([out]).collect());
             }
-            Err(why) => {
-                // The anchor line is already queued and will land without a
-                // drop-in referring to it. That is inert rather than harmful:
-                // pkg reads repos.d, and an unreferenced .root.json in
-                // /etc/pkg is not part of any chain.
-                m.warn(format!("repos: {}: not configured: {why}", repo.name));
-            }
+            Err(why) => m.warn(format!("repos: {}: not configured: {why}", repo.name)),
+        }
+    }
+
+    let dropped = repos::settle(&kept, &configured);
+    for (i, (repo, outs)) in kept.iter().zip(files).enumerate() {
+        match dropped.iter().find(|d| d.0 == i) {
+            Some((_, why)) => m.warn(format!("repos: {}: not configured: {why}", repo.name)),
+            None => m.outputs.extend(outs),
         }
     }
 }
@@ -1162,10 +1122,57 @@ mod tests {
         let t = tmpfiles(&m);
         assert!(!t.iter().any(|l| l.contains("05-base.toml")), "{t:?}");
         assert!(
-            m.warnings.iter().any(|w| w.contains("already configured")),
+            m.warnings.iter().any(|w| w.contains("already in the seed")),
             "{:?}",
             m.warnings
         );
+    }
+
+    /// Every refusal used to be decided before the others: a consumer of a
+    /// repo dropped later, or of a disabled one, was written, and pkg then
+    /// refused every command over the dangling edge.
+    #[test]
+    fn a_consumer_of_a_repo_pkg_will_not_load_is_dropped() {
+        for provider in [
+            "  - name: A\n    url: http://x/A\n",
+            "  - name: A\n    path: /srv/a\n    enabled: false\n",
+        ] {
+            let m = map_str(&format!(
+                "repos:\n{provider}  - name: B\n    path: /srv/b\n    consumes: [A]\n"
+            ));
+            assert!(!tmpfiles(&m).iter().any(|l| l.contains("-b.toml")), "{provider}");
+            assert!(m.warnings.iter().any(|w| w.contains("B: not configured: consumes")));
+        }
+        let m = map_str(
+            "repos:\n  - name: A\n    path: /srv/a\n    consumes: [B]\n  - name: B\n    path: /srv/b\n    consumes: [A]\n",
+        );
+        assert!(tmpfiles(&m).is_empty(), "{:?}", tmpfiles(&m));
+        assert_eq!(m.warnings.len(), 2, "{:?}", m.warnings);
+    }
+
+    #[test]
+    fn a_seed_repo_already_configured_at_another_priority_is_refused() {
+        let s = crate::testutil::Scratch::new("map-repos");
+        s.write(
+            "etc/pkg/repos.d/10-base.toml",
+            b"name = \"Base\"\npath = \"/srv/base\"\n",
+        );
+        let at = |prio: u32| {
+            map(
+                &CloudConfig::parse(&format!(
+                    "repos:\n  - name: Base\n    path: /srv/b\n    priority: {prio}\n"
+                ))
+                .expect("parse"),
+                s.dir(),
+                Target::Live,
+            )
+        };
+        let m = at(20);
+        assert!(tmpfiles(&m).is_empty(), "{:?}", tmpfiles(&m));
+        assert!(m.warnings[0].contains("10-base.toml already configures it"), "{:?}", m.warnings);
+        let m = at(10);
+        assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+        assert!(tmpfiles(&m)[0].starts_with("f+ /etc/pkg/repos.d/10-base.toml "));
     }
 
     /// A local repository needs no anchor, and emitting one would be an error.
@@ -1384,7 +1391,7 @@ mod tests {
         let t = tmpfiles(&m);
         assert_eq!(t.len(), 2, "{t:?}");
         assert!(
-            m.warnings.iter().any(|w| w.contains("already configured")),
+            m.warnings.iter().any(|w| w.contains("already in the seed")),
             "{:?}",
             m.warnings
         );

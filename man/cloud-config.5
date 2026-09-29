@@ -190,7 +190,9 @@ is worthless\.
 \f[B]\f[CB]priority\f[B]\f[R]
 Integer chain priority, default 0\. Higher sorts earlier\. Also selects the
 drop\-in's filename, which is \f[CR]/etc/pkg/repos\.d/<priority>\-<name>\.toml\f[R]
-with the priority zero\-padded to two digits and the name lowercased\.
+with the priority zero\-padded to two digits and the name lowercased\. A
+repository the target already configures under the same name at another
+filename is refused while both are enabled: \f[CR]pkg\f[R] would load two of it\.
 .TP
 \f[B]\f[CB]enabled\f[B]\f[R]
 Boolean, default true\. A disabled repository keeps its URL, anchor,
@@ -198,9 +200,11 @@ priority and edges\.
 .TP
 \f[B]\f[CB]consumes\f[B]\f[R]
 A list of repository names this one sits on top of\. Every name must be
-configured, either elsewhere in the same document or already present in
-\f[CR]/etc/pkg/repos\.d/\f[R] on the target \-\- an image bake writes \f[CR]Base\f[R], and a
-seed adding \f[CR]Common\f[R] above it is the ordinary case\.
+an enabled repository, either elsewhere in the same document or already
+present in \f[CR]/etc/pkg/repos\.d/\f[R] on the target \-\- an image bake writes
+\f[CR]Base\f[R], and a seed adding \f[CR]Common\f[R] above it is the ordinary case\. A
+repository whose provider is itself refused is refused too, and so is
+every member of a \f[CR]consumes\f[R] cycle\.
 .PP
 Unknown keys are an error, as they are in the drop\-in format itself\.
 .RS

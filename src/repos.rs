@@ -30,43 +30,6 @@ use crate::interpret::cloud_config::Repo;
 const REPOS_D: &str = "/etc/pkg/repos.d";
 const PKG_DIR: &str = "/etc/pkg";
 
-/// Why a repository was refused. Carried rather than logged here so the
-/// mapping layer owns every warning the run emits.
-pub enum Invalid {
-    BadName,
-    NoSource,
-    BothSources,
-    UrlWithoutAnchor,
-    AnchorWithoutUrl,
-    Duplicate,
-    DanglingConsume(String),
-}
-
-impl Invalid {
-    pub fn reason(&self) -> String {
-        match self {
-            Invalid::BadName => {
-                "name must be non-empty and only [A-Za-z0-9._-], and may not start with a dot"
-                    .into()
-            }
-            Invalid::NoSource => "exactly one of url or path is required, neither was given".into(),
-            Invalid::BothSources => "url and path are mutually exclusive".into(),
-            Invalid::UrlWithoutAnchor => "url requires tuf_root".into(),
-            Invalid::AnchorWithoutUrl => {
-                "tuf_root is meaningless with path; no anchor is involved".into()
-            }
-            Invalid::Duplicate => "a repository of this name is already configured; \
-                 drop-in filenames are lowercased, so two names differing only \
-                 in case land on the same file"
-                .into(),
-            Invalid::DanglingConsume(n) => format!(
-                "consumes {n:?}, which is not configured here or on the target; \
-                 a dangling consume edge refuses every later pkg command"
-            ),
-        }
-    }
-}
-
 /// A repository name is used unquoted as part of a filename, so it is the one
 /// field in a seed that can escape the directory it is meant to land in.
 ///
@@ -156,52 +119,177 @@ fn escape_toml(s: &str) -> String {
     out
 }
 
-/// Repository names already configured on the target.
+/// One drop-in already on the target, as pkg will load it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Configured {
+    pub name: String,
+    pub enabled: bool,
+    /// On-target path, comparable with [`dropin_path`].
+    pub path: String,
+}
+
+/// The drop-ins already configured on the target.
 ///
-/// Needed to tell a legitimate `consumes` edge onto a repository baked into
-/// the image from a dangling one that would refuse every later `pkg` command.
-///
-/// A line scan rather than a TOML parser: the only thing wanted is the `name`
-/// key of each drop-in, this runs before any package is installed, and taking
-/// a TOML dependency to read one key would be the kind of drift PLAN.md 7
-/// exists to prevent. A drop-in whose name this scan misses costs a warning
-/// and a skipped repository, never a wrong file.
-pub fn configured_names(root: &Path) -> Vec<String> {
+/// A line scan rather than a TOML parser: only `name` and `enabled` are
+/// wanted, and a TOML dependency to read two keys is the drift PLAN.md 7
+/// exists to prevent. A drop-in this scan misreads costs a warning and a
+/// skipped repository, never a wrong file.
+pub fn configured(root: &Path) -> Vec<Configured> {
     let dir = root.join(REPOS_D.trim_start_matches('/'));
+    // A missing directory means no configured repositories, not an error.
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        // A missing directory means "no configured repositories", which the
-        // man page is explicit is not an error.
         return Vec::new();
     };
 
-    let mut names = Vec::new();
+    let mut out = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let file = entry.file_name();
+        let Some(file) = file.to_str().filter(|f| f.ends_with(".toml")) else {
             continue;
         };
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let mut name = None;
+        let mut enabled = true;
         for line in text.lines() {
-            let line = line.trim();
-            let Some(rest) = line.strip_prefix("name") else {
-                continue;
-            };
-            let rest = rest.trim_start();
-            let Some(rest) = rest.strip_prefix('=') else {
-                continue;
-            };
-            let rest = rest.trim();
-            if let Some(value) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
-                if !value.is_empty() {
-                    names.push(value.to_string());
+            match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+                Some(("name", v)) if name.is_none() => {
+                    name = v
+                        .strip_prefix('"')
+                        .and_then(|r| r.split('"').next())
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_string);
                 }
-                break;
+                Some(("enabled", v)) => enabled = !v.starts_with("false"),
+                _ => {}
             }
         }
+        if let Some(name) = name {
+            out.push(Configured {
+                name,
+                enabled,
+                path: format!("{REPOS_D}/{file}"),
+            });
+        }
     }
-    names
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// The checks one entry passes on its own, against the seed entries kept
+/// before it and the target's drop-ins. Each is a load-time error in pkg.
+pub fn check(repo: &Repo, earlier: &[&Repo], configured: &[Configured]) -> Result<(), String> {
+    if !is_valid_name(&repo.name) {
+        return Err(
+            "name must be non-empty and only [A-Za-z0-9._-], and may not start with a dot".into(),
+        );
+    }
+    if earlier.iter().any(|e| e.name.eq_ignore_ascii_case(&repo.name)) {
+        return Err("a repository of this name is already in the seed; drop-in filenames \
+             are lowercased, so two names differing only in case land on the same file"
+            .into());
+    }
+    let own = dropin_path(&repo.name, repo.priority);
+    if let Some(c) = configured
+        .iter()
+        .find(|c| repo.enabled && c.enabled && c.name == repo.name && c.path != own)
+    {
+        return Err(format!(
+            "{} already configures it; pkg refuses two enabled drop-ins of one name",
+            c.path
+        ));
+    }
+    match (&repo.url, &repo.path) {
+        (Some(_), Some(_)) => Err("url and path are mutually exclusive".into()),
+        (None, None) => Err("exactly one of url or path is required, neither was given".into()),
+        (Some(_), None) if repo.tuf_root.is_none() => Err("url requires tuf_root".into()),
+        (None, Some(_)) if repo.tuf_root.is_some() => {
+            Err("tuf_root is meaningless with path; no anchor is involved".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Drop every entry whose `consumes` pkg could not resolve once the set is
+/// loaded: an edge onto a name that is not enabled here or on the target, or
+/// a cycle. Dropping one can strand another, so this runs to a fixpoint.
+/// Returns the indices into `repos` that were dropped, with the reason.
+pub fn settle(repos: &[&Repo], configured: &[Configured]) -> Vec<(usize, String)> {
+    let mut dropped: Vec<(usize, String)> = Vec::new();
+    loop {
+        let kept: Vec<(usize, &Repo)> = repos
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(i, _)| !dropped.iter().any(|(d, _)| d == i))
+            .collect();
+        let enabled: Vec<&str> = kept
+            .iter()
+            .filter(|(_, r)| r.enabled)
+            .map(|(_, r)| r.name.as_str())
+            .collect();
+        let rewritten = |c: &Configured| {
+            kept.iter()
+                .any(|(_, r)| dropin_path(&r.name, r.priority) == c.path)
+        };
+        let known = |n: &str| {
+            enabled.contains(&n)
+                || configured
+                    .iter()
+                    .any(|c| c.enabled && c.name == n && !rewritten(c))
+        };
+
+        if let Some((i, missing)) = kept
+            .iter()
+            .find_map(|(i, r)| r.consumes.iter().find(|c| !known(c)).map(|c| (*i, c)))
+        {
+            dropped.push((
+                i,
+                format!(
+                    "consumes {missing:?}, which is not an enabled repository here or on the \
+                     target; a dangling consume edge refuses every later pkg command"
+                ),
+            ));
+            continue;
+        }
+
+        let edges = |n: &str| -> Vec<&str> {
+            kept.iter()
+                .find(|(_, r)| r.enabled && r.name == n)
+                .map(|(_, r)| r.consumes.iter().map(String::as_str).collect())
+                .unwrap_or_default()
+        };
+        let cyclic: Vec<usize> = kept
+            .iter()
+            .filter(|(_, r)| r.enabled && reaches(&r.name, &r.name, &edges))
+            .map(|(i, _)| *i)
+            .collect();
+        if cyclic.is_empty() {
+            return dropped;
+        }
+        for i in cyclic {
+            dropped.push((
+                i,
+                "its consumes edges form a cycle, which refuses every later pkg command".into(),
+            ));
+        }
+    }
+}
+
+fn reaches<'a>(from: &'a str, to: &str, edges: &impl Fn(&'a str) -> Vec<&'a str>) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut stack = edges(from);
+    while let Some(n) = stack.pop() {
+        if n == to {
+            return true;
+        }
+        if !seen.contains(&n) {
+            seen.push(n);
+            stack.extend(edges(n));
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -315,6 +403,80 @@ mod tests {
         );
     }
 
+    fn url(name: &str, consumes: &[&str]) -> Repo {
+        Repo {
+            url: Some("http://r".into()),
+            tuf_root: Some("{}".into()),
+            consumes: consumes.iter().map(|c| c.to_string()).collect(),
+            ..repo(name)
+        }
+    }
+
+    fn configured_at(name: &str, enabled: bool, file: &str) -> Configured {
+        Configured {
+            name: name.into(),
+            enabled,
+            path: format!("{REPOS_D}/{file}"),
+        }
+    }
+
+    #[test]
+    fn check_refuses_each_man_page_error() {
+        let base = url("Base", &[]);
+        assert!(check(&base, &[], &[]).is_ok());
+        assert!(check(&url("../x", &[]), &[], &[]).is_err());
+        assert!(check(&url("BASE", &[]), &[&base], &[]).is_err());
+        assert!(check(&repo("Base"), &[], &[]).is_err());
+        assert!(check(&Repo { tuf_root: None, ..url("B", &[]) }, &[], &[]).is_err());
+    }
+
+    /// pkg's load_dir refuses two enabled drop-ins of one name, so a seed
+    /// moving a repository to a new priority cannot sit beside the old file.
+    #[test]
+    fn a_name_configured_at_another_path_is_a_duplicate() {
+        let base = url("Base", &[]);
+        let other = [configured_at("Base", true, "20-base.toml")];
+        assert!(check(&base, &[], &other).unwrap_err().contains("20-base.toml"));
+        let same = [configured_at("Base", true, "00-base.toml")];
+        assert!(check(&base, &[], &same).is_ok());
+        let parked = [configured_at("Base", false, "20-base.toml")];
+        assert!(check(&base, &[], &parked).is_ok());
+        let disabled = Repo { enabled: false, ..url("Base", &[]) };
+        assert!(check(&disabled, &[], &other).is_ok());
+    }
+
+    #[test]
+    fn settle_drops_consumers_of_what_pkg_will_not_load() {
+        let a = url("A", &[]);
+        let b = url("B", &["A"]);
+        let c = url("C", &["B"]);
+        assert!(settle(&[&a, &b, &c], &[]).is_empty());
+        // B's provider is gone, and C goes with it.
+        let dropped = settle(&[&b, &c], &[]);
+        assert_eq!(dropped.iter().map(|d| d.0).collect::<Vec<_>>(), [0, 1]);
+        // A disabled provider, in the seed or on the target, is not loaded.
+        let off = Repo { enabled: false, ..url("A", &[]) };
+        assert_eq!(settle(&[&off, &b], &[]).len(), 1);
+        assert_eq!(settle(&[&b], &[configured_at("A", false, "00-a.toml")]).len(), 1);
+        assert!(settle(&[&b], &[configured_at("A", true, "00-a.toml")]).is_empty());
+        // The seed's own file replaces the target's copy.
+        assert_eq!(settle(&[&off, &b], &[configured_at("A", true, "00-a.toml")]).len(), 1);
+    }
+
+    #[test]
+    fn settle_drops_a_cycle_and_what_consumes_it() {
+        let a = url("A", &["B"]);
+        let b = url("B", &["A"]);
+        let c = url("C", &["A"]);
+        let d = url("D", &[]);
+        let dropped = settle(&[&a, &b, &c, &d], &[]);
+        let mut idx: Vec<usize> = dropped.iter().map(|d| d.0).collect();
+        idx.sort();
+        assert_eq!(idx, [0, 1, 2]);
+        assert!(dropped.iter().any(|d| d.1.contains("cycle")));
+        assert_eq!(settle(&[&url("S", &["S"])], &[]).len(), 1);
+    }
+
     #[test]
     fn existing_drop_ins_are_found_by_name() {
         let s = crate::testutil::Scratch::new("repos");
@@ -329,12 +491,23 @@ mod tests {
         // Not a .toml, so not read.
         std::fs::write(repos_d.join("notes.txt"), "name = \"Ignored\"\n").expect("write");
 
-        let names = configured_names(dir);
-        assert_eq!(names, vec!["Base"]);
+        std::fs::write(
+            repos_d.join("20-off.toml"),
+            "name = \"Off\"\npath = \"/srv\"\nenabled = false\n",
+        )
+        .expect("write");
+
+        assert_eq!(
+            configured(dir),
+            [
+                configured_at("Base", true, "10-base.toml"),
+                configured_at("Off", false, "20-off.toml"),
+            ]
+        );
     }
 
     #[test]
     fn a_missing_repos_dir_is_not_an_error() {
-        assert!(configured_names(Path::new("/nonexistent")).is_empty());
+        assert!(configured(Path::new("/nonexistent")).is_empty());
     }
 }

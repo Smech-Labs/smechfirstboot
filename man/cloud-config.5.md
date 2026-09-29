@@ -187,7 +187,9 @@ with one deliberate difference noted under `tuf_root`.
 `priority`
 :   Integer chain priority, default 0. Higher sorts earlier. Also selects the
     drop-in's filename, which is `/etc/pkg/repos.d/<priority>-<name>.toml`
-    with the priority zero-padded to two digits and the name lowercased.
+    with the priority zero-padded to two digits and the name lowercased. A
+    repository the target already configures under the same name at another
+    filename is refused while both are enabled: `pkg` would load two of it.
 
 `enabled`
 :   Boolean, default true. A disabled repository keeps its URL, anchor,
@@ -195,9 +197,11 @@ with one deliberate difference noted under `tuf_root`.
 
 `consumes`
 :   A list of repository names this one sits on top of. Every name must be
-    configured, either elsewhere in the same document or already present in
-    `/etc/pkg/repos.d/` on the target -- an image bake writes `Base`, and a
-    seed adding `Common` above it is the ordinary case.
+    an enabled repository, either elsewhere in the same document or already
+    present in `/etc/pkg/repos.d/` on the target -- an image bake writes
+    `Base`, and a seed adding `Common` above it is the ordinary case. A
+    repository whose provider is itself refused is refused too, and so is
+    every member of a `consumes` cycle.
 
 Unknown keys are an error, as they are in the drop-in format itself.
 
