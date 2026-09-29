@@ -257,14 +257,15 @@ fn map_users(
         };
 
         // The gid: an explicit one wins, then the named primary group if the
-        // seed defined it, then a per-user group at the same number as the uid
-        // -- which is what useradd does and what makes `memberOf` meaningful.
+        // seed defined it, then a seed group of the user's own name, then a
+        // per-user group at the same number as the uid -- which is what
+        // useradd does and what makes `memberOf` meaningful.
         let named = user.gid.or_else(|| {
             user.primary_group
                 .as_deref()
                 .and_then(|g| group_gids.get(g).copied())
         });
-        let gid = match named {
+        let gid = match named.or_else(|| group_gids.get(user.name.as_str()).copied()) {
             Some(gid) => gid,
             None => {
                 // A user with no group is a record systemd will load and
@@ -1420,6 +1421,24 @@ mod tests {
         let m = map_str("hostname: \"a; rm -rf /\"\n");
         assert!(commands(&m).is_empty());
         assert!(m.outputs.is_empty());
+    }
+
+    /// The per-user group used to be emitted as a second credential of the
+    /// same name, which replaced the seed's group and its members.
+    #[test]
+    fn a_seed_group_named_like_a_user_is_that_users_group() {
+        let m = map_str("groups:\n  - op: [alice]\nusers:\n  - name: op\n");
+        let creds = credentials(&m);
+        let groups: Vec<&str> = creds
+            .iter()
+            .filter(|c| c.0 == "userdb.group.op")
+            .map(|c| c.1)
+            .collect();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert!(groups[0].contains("alice"), "{}", groups[0]);
+        let user = creds.iter().find(|c| c.0 == "userdb.user.op").expect("op").1;
+        assert!(user.contains("\"gid\": 1000"), "{user}");
+        assert!(user.contains("\"uid\": 1001"), "{user}");
     }
 
     #[test]
