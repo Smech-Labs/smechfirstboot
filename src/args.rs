@@ -24,8 +24,9 @@ USAGE:
 
 MODES:
     (default)   Read the seed, write credentials and generated units.
-    --dump      Parse the seed and print what would be written. Touches
-                nothing. Needs no privileges beyond reading the seed.
+    --dump      Parse the seed and print what was found: layout and
+                document sizes, never contents. Touches nothing. Needs no
+                privileges beyond reading the seed.
     --offline   Bake the seed into the root at DIR, which is not booted:
                 userdb records, memberships and the home directory, sudoers,
                 /etc/hostname -- what the first boot would have persisted.
