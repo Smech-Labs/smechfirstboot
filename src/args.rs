@@ -23,7 +23,7 @@ USAGE:
     instance-setup --offline --root DIR -u FILE
 
 MODES:
-    (default)   Read the seed, write credentials and generated units.
+    (default)   Read the seed, write credentials and the command list.
     --dump      Parse the seed and print what was found: layout and
                 document sizes, never contents. Touches nothing. Needs no
                 privileges beyond reading the seed.

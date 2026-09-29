@@ -273,7 +273,6 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
         String::from_utf8(user_data).map_err(|_| "user-data is not valid UTF-8".to_string())?;
 
     if text.starts_with("#!") {
-        // M5 gives shell-script user-data a generated oneshot to run in.
         eprintln!("<4>instance-setup: script user-data lands with M5, skipped");
         return Ok(ExitCode::SUCCESS);
     }

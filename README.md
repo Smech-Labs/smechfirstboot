@@ -21,10 +21,10 @@ consumes.
               |
       [ mapping ]     keyword -> credential name + rendered value
               |
-      [ sink ]        /run/credstore/*  +  /run/systemd/system/*
+      [ sink ]        /run/credstore/*  +  /run/instance-setup/commands.json
               |
   systemd-sysusers, systemd-userdb-load-credentials,
-  systemd-firstboot, systemd-tmpfiles, generated oneshots
+  systemd-firstboot, systemd-tmpfiles, instance-setup-commands.service
 ```
 
 ## Why
@@ -105,7 +105,8 @@ The binary finds a seed by filesystem label or by an explicitly named path,
 reads its documents, and writes the credentials, `tmpfiles.extra` lines and
 command list for the keywords in the first table above. A keyword in the second
 table is reported and skipped, as is an entry this tool would otherwise have to
-guess about.
+guess about. `--offline` bakes a seed into an installer's target root instead:
+userdb drop-ins, home directory, sudoers and hostname, all or nothing.
 
 ## Build
 

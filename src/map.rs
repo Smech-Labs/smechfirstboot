@@ -11,7 +11,8 @@
 //! - `sudo` has no credential of its own. There is no systemd component that
 //!   consumes sudoers, so it is a file written through `tmpfiles.extra`.
 //! - `hostname` reaches no consumer as a credential at all (DESIGN.md 6), so
-//!   it is a `tmpfiles.extra` line plus a command for the generated oneshot.
+//!   it is a `tmpfiles.extra` line plus a command for
+//!   instance-setup-commands.service.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,7 +30,7 @@ pub enum Output {
     /// written as one file, because systemd imports one credential of that
     /// name rather than a directory of them.
     Tmpfiles(String),
-    /// A command for the generated oneshot unit, as argv. Never a shell
+    /// A command for instance-setup-commands.service, as argv. Never a shell
     /// string: these are built partly from seed-supplied text, and PLAN.md 4.2
     /// requires argv rather than a shell for exactly that reason.
     Command(Vec<String>),

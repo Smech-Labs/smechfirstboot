@@ -63,8 +63,9 @@ fn looks_like_iso9660(device: &Path) -> bool {
 /// A mounted seed that unmounts itself.
 ///
 /// Held by value for as long as the documents are being read. `Drop` is what
-/// makes "unmount on all paths including error" true without every caller
-/// remembering -- including the panic path.
+/// makes "unmount on every error path" true without every caller remembering.
+/// With panic = "abort" in release, a panic does not unwind and does not
+/// unmount.
 #[derive(Debug)]
 pub struct Mounted {
     target: PathBuf,
