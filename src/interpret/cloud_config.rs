@@ -10,6 +10,7 @@
 //! (PLAN.md 9), so a key of the wrong shape is a warning and a skip, never an
 //! abort and never a half-applied record.
 
+use yaml_rust2::parser::{Event, EventReceiver, Parser};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// A parsed cloud-config document.
@@ -198,6 +199,7 @@ impl CloudConfig {
     /// seed rather than an empty one, and PLAN.md 9 wants it logged loudly
     /// instead of silently provisioning nothing.
     pub fn parse(input: &str) -> Result<CloudConfig, String> {
+        refuse_aliases(input)?;
         let docs = YamlLoader::load_from_str(input).map_err(|e| format!("cloud-config: {e}"))?;
 
         // An empty document is legitimate: a seed may carry an empty
@@ -543,6 +545,26 @@ impl CloudConfig {
     }
 }
 
+/// The loader deep-copies the anchored node at every alias, so nested aliases
+/// grow exponentially: a sub-1 KB seed exhausts memory. cloud-config has no
+/// use for them, so any alias refuses the document before it is loaded.
+fn refuse_aliases(input: &str) -> Result<(), String> {
+    struct Aliases(bool);
+    impl EventReceiver for Aliases {
+        fn on_event(&mut self, ev: Event) {
+            self.0 |= matches!(ev, Event::Alias(_));
+        }
+    }
+    let mut found = Aliases(false);
+    Parser::new_from_str(input)
+        .load(&mut found, true)
+        .map_err(|e| format!("cloud-config: {e}"))?;
+    if found.0 {
+        return Err("cloud-config: YAML aliases are not supported".into());
+    }
+    Ok(())
+}
+
 /// A uid or gid from the seed. Out-of-range values are dropped rather than
 /// truncated: a seed asking for uid 2^40 is malformed, and silently wrapping
 /// it into a valid id would assign an account somebody else's number.
@@ -866,11 +888,33 @@ users:
             b"a: &x [*x]\n",
             b"users:\n  - name: ok\n    sudo: {a: b}\n",
         ];
-        for raw in cases {
+        let laughs = laughs();
+        for raw in cases.iter().copied().chain([laughs.as_bytes()]) {
             let s = String::from_utf8_lossy(raw);
             // Either outcome is fine; not returning is not.
             let _ = CloudConfig::parse(&s);
         }
+    }
+
+    /// Thirteen levels of ten aliases each: ~700 bytes that expand to 10^13
+    /// nodes if the loader ever sees them.
+    fn laughs() -> String {
+        let mut s = format!("a0: &a0 [{}]\n", ["x"; 10].join(","));
+        for i in 1..=13 {
+            let refs = vec![format!("*a{}", i - 1); 10].join(",");
+            s.push_str(&format!("a{i}: &a{i} [{refs}]\n"));
+        }
+        s
+    }
+
+    #[test]
+    fn nested_aliases_are_refused_before_they_expand() {
+        let start = std::time::Instant::now();
+        let e = CloudConfig::parse(&laughs()).unwrap_err();
+        assert!(e.contains("aliases"), "{e}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert!(CloudConfig::parse("a: &x 1\nb: *x\n").is_err());
+        assert!(CloudConfig::parse("hostname: &h box\n").is_ok());
     }
 
     /// Deeply nested input must not blow the stack.

@@ -120,6 +120,11 @@ Real cloud-config is single-digit KB, and each `write_files` entry is already
 bounded by the 4095-byte tmpfiles argument it maps to, so no legitimate seed
 comes near the ceiling.
 
+YAML aliases are refused outright. The loader copies the anchored node at
+every alias, so a few hundred bytes of nested aliases expand exponentially and
+the byte ceiling says nothing about the result. cloud-config has no use for
+them.
+
 ## Reporting
 
 This is pre-release software with no deployed users. Report anything found to
