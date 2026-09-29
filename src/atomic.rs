@@ -12,21 +12,27 @@
 //!
 //! Taken from flagger's src/atomic.rs, which took it from boot-manager's.
 //! `tempfile` gives none of these guarantees for free (`persist` does not
-//! fsync), so this uses rustix directly. Keep the three in sync by hand.
+//! fsync), so this uses rustix directly. Unlike those copies, this one takes
+//! the file's mode, because it writes password hashes.
 //!
 //! Transient names are process-unique (pid + nanos + counter), no RNG: the
 //! target path -- not the temp name -- is the system of record, so the temp only
 //! has to avoid colliding with concurrent runs and crash leftovers.
 
 use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{Mode, OFlags};
 
-/// Write `contents` to `path` atomically. `path`'s parent directory must already
-/// exist (callers `mkdir -p` it first, as they did for the plain write).
-pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
+/// Write `contents` to `path` atomically, at exactly `mode`. `path`'s parent
+/// directory must already exist (callers `mkdir -p` it first).
+///
+/// The mode is set on the staging fd before the first byte, so a password
+/// hash is never readable at the umask's mode, not even for the window a
+/// chmod after the rename would leave.
+pub fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
     })?;
@@ -36,11 +42,14 @@ pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
 
     let tmp = parent.join(format!(".{}.tmp-{}", name.to_string_lossy(), uniq()));
 
-    // Clear any stale temp a crashed prior run may have left under this name.
-    let _ = std::fs::remove_file(&tmp);
-
+    // create_new is O_EXCL, which also refuses a planted symlink.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
     let staged = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
         f.write_all(contents)?;
         f.sync_all()?; // durable bytes before the rename publishes them
         Ok(())
@@ -55,6 +64,10 @@ pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 /// fsync a directory so a rename into it survives a crash. std has no portable
@@ -87,7 +100,7 @@ mod tests {
     fn writes_contents() {
         let s = Scratch::new("write");
         let p = s.path("userdb.user.alice");
-        write(&p, b"{}").expect("write");
+        write(&p, b"{}", 0o644).expect("write");
         assert_eq!(std::fs::read(&p).expect("read"), b"{}");
     }
 
@@ -95,8 +108,8 @@ mod tests {
     fn overwrites_in_place() {
         let s = Scratch::new("overwrite");
         let p = s.path("cred");
-        write(&p, b"old").expect("first");
-        write(&p, b"new").expect("second");
+        write(&p, b"old", 0o644).expect("first");
+        write(&p, b"new", 0o644).expect("second");
         assert_eq!(std::fs::read(&p).expect("read"), b"new");
     }
 
@@ -106,7 +119,7 @@ mod tests {
     #[test]
     fn leaves_no_temp_behind() {
         let s = Scratch::new("notemp");
-        write(&s.path("cred"), b"x").expect("write");
+        write(&s.path("cred"), b"x", 0o644).expect("write");
         let names: Vec<_> = std::fs::read_dir(&s.0)
             .expect("readdir")
             .map(|e| e.expect("entry").file_name())
@@ -117,12 +130,30 @@ mod tests {
     #[test]
     fn missing_parent_directory_is_an_error() {
         let s = Scratch::new("noparent");
-        assert!(write(&s.path("nope/cred"), b"x").is_err());
+        assert!(write(&s.path("nope/cred"), b"x", 0o644).is_err());
     }
 
     #[test]
     fn a_path_with_no_file_name_is_an_error() {
-        assert!(write(Path::new("/"), b"x").is_err());
+        assert!(write(Path::new("/"), b"x", 0o644).is_err());
+    }
+
+    fn mode_of(p: &Path) -> u32 {
+        std::fs::metadata(p).expect("stat").permissions().mode() & 0o7777
+    }
+
+    /// umask 0 would leave a File::create at 0666; 077 would narrow 0644.
+    #[test]
+    fn the_mode_is_exact_whatever_the_umask() {
+        let s = Scratch::new("mode");
+        for (umask, mode) in [(0o000, 0o600), (0o077, 0o644), (0o022, 0o400)] {
+            let old = rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
+            let p = s.path(&format!("f{umask:o}"));
+            let r = write(&p, b"x", mode);
+            rustix::process::umask(old);
+            r.expect("write");
+            assert_eq!(mode_of(&p), mode, "umask {umask:o}");
+        }
     }
 
     #[test]

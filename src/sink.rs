@@ -84,8 +84,7 @@ impl Sink {
 
         ensure_dir(&self.credstore, CREDSTORE_DIR_MODE)?;
         let path = self.credential_path(name);
-        atomic::write(&path, value)?;
-        set_mode(&path, CREDENTIAL_MODE)?;
+        atomic::write(&path, value, CREDENTIAL_MODE)?;
         Ok(path)
     }
 
@@ -138,8 +137,7 @@ impl Sink {
             .parent()
             .ok_or_else(|| io::Error::other("command file has no parent"))?;
         ensure_dir(dir, 0o755)?;
-        atomic::write(&self.command_file, body.as_bytes())?;
-        set_mode(&self.command_file, 0o600)?;
+        atomic::write(&self.command_file, body.as_bytes(), 0o600)?;
         Ok(self.command_file.clone())
     }
 
@@ -175,12 +173,7 @@ fn is_valid_credential_name(name: &str) -> bool {
 /// from it.
 fn ensure_dir(dir: &Path, mode: u32) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    set_mode(dir, mode)
-}
-
-fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    atomic::set_mode(dir, mode)
 }
 
 #[cfg(test)]

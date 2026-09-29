@@ -355,7 +355,7 @@ impl<'a> Baker<'a> {
                     mkdir_p(parent)?;
                 }
                 std::fs::create_dir(home)?;
-                set_mode(home, 0o700)?;
+                atomic::set_mode(home, 0o700)?;
                 self.own(home, *uid, *gid)?;
                 self.copy_skel(skel, home, *uid, *gid)?;
                 written.push(home.clone());
@@ -403,8 +403,7 @@ impl<'a> Baker<'a> {
         if let Some(parent) = path.parent() {
             mkdir_p(parent)?;
         }
-        atomic::write(path, body)?;
-        set_mode(path, mode)
+        atomic::write(path, body, mode)
     }
 
     /// `path` as seen from inside the root. Absolute, no `..`, and no
@@ -521,15 +520,10 @@ fn mkdir_p(dir: &Path) -> io::Result<()> {
         mkdir_p(parent)?;
     }
     match std::fs::create_dir(dir) {
-        Ok(()) => set_mode(dir, 0o755),
+        Ok(()) => atomic::set_mode(dir, 0o755),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
     }
-}
-
-fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 fn invalid(msg: String) -> io::Error {
