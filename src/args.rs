@@ -147,7 +147,9 @@ impl Args {
                 // Nothing reads meta_data.json until M5's instance-id guard,
                 // and accepting the flag skipped the label search.
                 Long("openstack-metadata-file") => {
-                    return Err("--openstack-metadata-file lands with M5 (instance-id guard)".into());
+                    return Err(
+                        "--openstack-metadata-file lands with M5 (instance-id guard)".into(),
+                    );
                 }
                 // instance-setup-pre-network.service passes it; every
                 // datasource is local until M8, so it already holds.

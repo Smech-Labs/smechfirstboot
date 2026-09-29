@@ -176,7 +176,10 @@ mod tests {
         let s = Scratch::new("badcmds");
         s.write("run/instance-setup/commands.json", b"{not json");
         let e = Sink::new(&s.0).read_commands().expect_err("malformed");
-        assert!(e.to_string().contains("run/instance-setup/commands.json: "), "{e}");
+        assert!(
+            e.to_string().contains("run/instance-setup/commands.json: "),
+            "{e}"
+        );
     }
 
     #[test]

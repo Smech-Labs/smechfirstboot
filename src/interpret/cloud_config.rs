@@ -394,7 +394,7 @@ impl CloudConfig {
                     Yaml::String(p) => w.permissions = p.clone(),
                     _ => {
                         return Err(
-                            "permissions must be a quoted octal string such as \"0600\"".into(),
+                            "permissions must be a quoted octal string such as \"0600\"".into()
                         );
                     }
                 },
@@ -609,7 +609,9 @@ fn valid_hostname(h: &str) -> bool {
             !label.is_empty()
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
 
@@ -770,10 +772,22 @@ mod tests {
     #[test]
     fn a_hostname_systemd_would_refuse_is_skipped() {
         let long = "a".repeat(65);
-        for h in ["--help", "-x", "my host", "a..b", ".a", "a-.b", long.as_str()] {
+        for h in [
+            "--help",
+            "-x",
+            "my host",
+            "a..b",
+            ".a",
+            "a-.b",
+            long.as_str(),
+        ] {
             let c = parse(&format!("hostname: {h:?}\n"));
             assert!(c.hostname.is_none(), "{h} was accepted");
-            assert!(c.warnings[0].contains("not a valid hostname"), "{:?}", c.warnings);
+            assert!(
+                c.warnings[0].contains("not a valid hostname"),
+                "{:?}",
+                c.warnings
+            );
         }
         let c = parse(&format!("hostname: {}\n", "a".repeat(64)));
         assert!(c.hostname.is_some());
@@ -934,7 +948,11 @@ users:
             assert!(c.warnings[0].contains(what), "{kv}: {:?}", c.warnings);
         }
         let c = parse("users:\n  - name: 5\n");
-        assert!(c.warnings[0].contains("name: expected a string"), "{:?}", c.warnings);
+        assert!(
+            c.warnings[0].contains("name: expected a string"),
+            "{:?}",
+            c.warnings
+        );
     }
 
     #[test]
@@ -951,14 +969,25 @@ users:
 
     #[test]
     fn a_non_string_content_or_path_refuses_the_entry() {
-        for entry in ["path: /etc/a\n    content: 12345", "path: [a]\n    content: hi"] {
+        for entry in [
+            "path: /etc/a\n    content: 12345",
+            "path: [a]\n    content: hi",
+        ] {
             let c = parse(&format!("write_files:\n  - {entry}\n"));
             assert!(c.write_files.is_empty(), "{entry}");
-            assert!(c.warnings[0].contains("expected a string"), "{:?}", c.warnings);
+            assert!(
+                c.warnings[0].contains("expected a string"),
+                "{:?}",
+                c.warnings
+            );
         }
         let c = parse("repos:\n  - name: 5\n    path: /srv/r\n");
         assert!(c.repos.is_empty());
-        assert!(c.warnings[0].contains("name: expected a string"), "{:?}", c.warnings);
+        assert!(
+            c.warnings[0].contains("name: expected a string"),
+            "{:?}",
+            c.warnings
+        );
     }
 
     #[test]
@@ -1061,7 +1090,12 @@ users:
 
     #[test]
     fn a_path_tmpfiles_would_rewrite_is_refused() {
-        for path in ["/etc/x%H.conf", "/etc/y\\x41.conf", "/etc/\"q\"", "/etc/it's"] {
+        for path in [
+            "/etc/x%H.conf",
+            "/etc/y\\x41.conf",
+            "/etc/\"q\"",
+            "/etc/it's",
+        ] {
             let cfg = CloudConfig::parse(&format!(
                 "write_files:\n  - path: {path:?}\n    content: hi\n"
             ))

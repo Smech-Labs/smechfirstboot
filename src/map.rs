@@ -188,7 +188,9 @@ fn revoke_stale(root: &Path, m: &mut Mapped) {
             m.warn(format!("{path}: no longer granted by the seed, removed"));
             m.outputs.push(Output::Tmpfiles(format!("r {path}\n")));
         } else {
-            m.warn(format!("{path}: no longer granted by the seed, cannot remove it"));
+            m.warn(format!(
+                "{path}: no longer granted by the seed, cannot remove it"
+            ));
         }
     }
 }
@@ -215,10 +217,7 @@ fn map_groups<'a>(
 ) -> BTreeMap<&'a str, u32> {
     let mut group_gids = BTreeMap::new();
     for g in &cfg.groups {
-        let Some(gid) = alloc
-            .existing_group(&g.name)
-            .or_else(|| alloc.allocate())
-        else {
+        let Some(gid) = alloc.existing_group(&g.name).or_else(|| alloc.allocate()) else {
             m.warn(format!("groups: {}: no free gid, skipped", g.name));
             continue;
         };
@@ -418,7 +417,11 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
             None => (None, None),
         };
         let dropin = repos::dropin_path(&repo.name, repo.priority);
-        match m.file(&dropin, "0644", &repos::render(repo, anchor_path.as_deref())) {
+        match m.file(
+            &dropin,
+            "0644",
+            &repos::render(repo, anchor_path.as_deref()),
+        ) {
             Ok(out) => {
                 kept.push(repo);
                 files.push(anchor_out.into_iter().chain([out]).collect());
@@ -553,7 +556,9 @@ fn check_file_fields(path: &str, mode: &str, user: &str, group: &str) -> Result<
         }
     }
     if !is_literal_tmpfiles_path(path) {
-        return Err(format!("path {path:?} contains a tmpfiles quote, escape or specifier"));
+        return Err(format!(
+            "path {path:?} contains a tmpfiles quote, escape or specifier"
+        ));
     }
     // `0999` is digits, is not a mode, and costs the whole line. The parser
     // refuses it for `write_files`; enforcing it here means a keyword added
@@ -1142,8 +1147,15 @@ mod tests {
             let m = map_str(&format!(
                 "repos:\n{provider}  - name: B\n    path: /srv/b\n    consumes: [A]\n"
             ));
-            assert!(!tmpfiles(&m).iter().any(|l| l.contains("-b.toml")), "{provider}");
-            assert!(m.warnings.iter().any(|w| w.contains("B: not configured: consumes")));
+            assert!(
+                !tmpfiles(&m).iter().any(|l| l.contains("-b.toml")),
+                "{provider}"
+            );
+            assert!(
+                m.warnings
+                    .iter()
+                    .any(|w| w.contains("B: not configured: consumes"))
+            );
         }
         let m = map_str(
             "repos:\n  - name: A\n    path: /srv/a\n    consumes: [B]\n  - name: B\n    path: /srv/b\n    consumes: [A]\n",
@@ -1171,7 +1183,11 @@ mod tests {
         };
         let m = at(20);
         assert!(tmpfiles(&m).is_empty(), "{:?}", tmpfiles(&m));
-        assert!(m.warnings[0].contains("10-base.toml already configures it"), "{:?}", m.warnings);
+        assert!(
+            m.warnings[0].contains("10-base.toml already configures it"),
+            "{:?}",
+            m.warnings
+        );
         let m = at(10);
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
         assert!(tmpfiles(&m)[0].starts_with("f+ /etc/pkg/repos.d/10-base.toml "));
@@ -1183,17 +1199,30 @@ mod tests {
     fn a_grant_the_seed_no_longer_makes_is_removed() {
         let s = crate::testutil::Scratch::new("map-revoke");
         s.write("etc/sudoers.d/50-instance-setup-op", b"op ALL=(ALL) ALL\n");
-        s.write("etc/sudoers.d/50-instance-setup-keep", b"keep ALL=(ALL) ALL\n");
+        s.write(
+            "etc/sudoers.d/50-instance-setup-keep",
+            b"keep ALL=(ALL) ALL\n",
+        );
         s.write("etc/sudoers.d/10-image", b"%wheel ALL=(ALL) ALL\n");
         let old = cloud_config::Repo {
             name: "Old".into(),
             path: Some("/srv/old".into()),
             ..cloud_config::Repo::default()
         };
-        s.write("etc/pkg/repos.d/10-old.toml", repos::render(&old, None).as_bytes());
-        s.write("etc/pkg/repos.d/10-image.toml", b"name = \"Image\"\npath = \"/srv\"\n");
+        s.write(
+            "etc/pkg/repos.d/10-old.toml",
+            repos::render(&old, None).as_bytes(),
+        );
+        s.write(
+            "etc/pkg/repos.d/10-image.toml",
+            b"name = \"Image\"\npath = \"/srv\"\n",
+        );
         let seed = "users:\n  - name: op\n  - name: keep\n    sudo: ALL=(ALL) ALL\n";
-        let m = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Live);
+        let m = map(
+            &CloudConfig::parse(seed).expect("parse"),
+            s.dir(),
+            Target::Live,
+        );
         let r: Vec<&str> = tmpfiles(&m)
             .into_iter()
             .filter(|l| l.starts_with("r "))
@@ -1206,7 +1235,11 @@ mod tests {
             ]
         );
         assert_eq!(m.warnings.len(), 2, "{:?}", m.warnings);
-        let offline = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Offline);
+        let offline = map(
+            &CloudConfig::parse(seed).expect("parse"),
+            s.dir(),
+            Target::Offline,
+        );
         assert!(offline.warnings.is_empty(), "{:?}", offline.warnings);
     }
 
@@ -1221,7 +1254,10 @@ mod tests {
             priority: 10,
             ..cloud_config::Repo::default()
         };
-        s.write("etc/pkg/repos.d/10-base.toml", repos::render(&base, None).as_bytes());
+        s.write(
+            "etc/pkg/repos.d/10-base.toml",
+            repos::render(&base, None).as_bytes(),
+        );
         let m = map(
             &CloudConfig::parse("repos:\n  - name: Base\n    path: /srv/b\n    priority: 20\n")
                 .expect("parse"),
@@ -1229,7 +1265,10 @@ mod tests {
             Target::Live,
         );
         let t = tmpfiles(&m);
-        assert!(t[0].starts_with("f+ /etc/pkg/repos.d/20-base.toml "), "{t:?}");
+        assert!(
+            t[0].starts_with("f+ /etc/pkg/repos.d/20-base.toml "),
+            "{t:?}"
+        );
         assert_eq!(t[1], "r /etc/pkg/repos.d/10-base.toml\n");
     }
 
@@ -1386,7 +1425,11 @@ mod tests {
             .collect();
         assert_eq!(groups.len(), 1, "{groups:?}");
         assert!(groups[0].contains("alice"), "{}", groups[0]);
-        let user = creds.iter().find(|c| c.0 == "userdb.user.op").expect("op").1;
+        let user = creds
+            .iter()
+            .find(|c| c.0 == "userdb.user.op")
+            .expect("op")
+            .1;
         assert!(user.contains("\"gid\": 1000"), "{user}");
         assert!(user.contains("\"uid\": 1001"), "{user}");
     }

@@ -26,7 +26,9 @@ impl Rng {
     }
 
     fn text(&mut self, alphabet: &[&str], max: usize) -> String {
-        (0..self.below(max + 1)).map(|_| self.pick(alphabet)).collect()
+        (0..self.below(max + 1))
+            .map(|_| self.pick(alphabet))
+            .collect()
     }
 }
 
@@ -74,11 +76,21 @@ const OWNERS: &[&str] = &[
     "../x",
     "-x",
 ];
-const NAMES: &[&str] = &["op", "alice", "Base", "a.b", "../evil", "bad name", "-x", "wheel"];
+const NAMES: &[&str] = &[
+    "op", "alice", "Base", "a.b", "../evil", "bad name", "-x", "wheel",
+];
 const CONTENT: &[&str] = &[
     "a", " ", "-", "%", "%H", "\\", "\\x41", "\n", "\t", "\r", "\"", "'", "#", ":", "\u{7f}",
 ];
-const HOSTS: &[&str] = &["box", "a.b.c", "--help", "-x", "my host", "a..b", "x;rm -rf /"];
+const HOSTS: &[&str] = &[
+    "box",
+    "a.b.c",
+    "--help",
+    "-x",
+    "my host",
+    "a..b",
+    "x;rm -rf /",
+];
 
 /// A YAML double-quoted scalar for any string.
 fn quote(s: &str) -> String {
@@ -134,7 +146,9 @@ fn plain_absolute(path: &str) -> bool {
 
 /// Written out rather than calling map's helpers, which are what is under test.
 fn literal_field(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_graphic() && !"%\\\"'".contains(c))
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_graphic() && !"%\\\"'".contains(c))
 }
 
 /// No seed yields a tmpfiles line that is not exactly one line of single,
@@ -183,7 +197,10 @@ fn no_generated_seed_escapes_its_fields() {
             }
         }
     }
-    assert!(lines > 1000, "only {lines} tmpfiles lines: the generator is too strict");
+    assert!(
+        lines > 1000,
+        "only {lines} tmpfiles lines: the generator is too strict"
+    );
 }
 
 /// What systemd-tmpfiles does to the argument field: trim, `-` is none,

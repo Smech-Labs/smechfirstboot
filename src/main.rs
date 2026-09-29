@@ -231,7 +231,9 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     let user_data = seed.user_data.take();
     if seed.network_config.is_some() {
-        eprintln!("<4>instance-setup: network-config present but not applied (not implemented yet, M9)");
+        eprintln!(
+            "<4>instance-setup: network-config present but not applied (not implemented yet, M9)"
+        );
     }
 
     let Some(user_data) = user_data else {
@@ -634,7 +636,9 @@ mod tests {
             }
             found
         };
-        let seed = acquire_seed_with(&a, lookup).expect("acquire").expect("found");
+        let seed = acquire_seed_with(&a, lookup)
+            .expect("acquire")
+            .expect("found");
         assert_eq!(seed.layout, Layout::NoCloud);
         assert_eq!(calls.get(), 3);
     }

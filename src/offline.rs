@@ -202,7 +202,10 @@ impl<'a> Baker<'a> {
             .ok_or_else(|| invalid(format!("{path}: owner {user} is not defined on the target")))?;
             let gid = match grp.as_str() {
                 "root" => Some(0),
-                g => groups.get(g).copied().or_else(|| existing.existing_group(g)),
+                g => groups
+                    .get(g)
+                    .copied()
+                    .or_else(|| existing.existing_group(g)),
             }
             .ok_or_else(|| invalid(format!("{path}: group {grp} is not defined on the target")))?;
             steps.push(Step::File {
@@ -781,7 +784,9 @@ users:
     #[test]
     fn a_duplicate_passwd_name_resolves_to_its_first_entry() {
         let s = target();
-        s.passwd("root:x:0:0::/root:/bin/bash\nsvc:x:900:900::/:/bin/sh\nsvc:x:901:901::/:/bin/sh\n");
+        s.passwd(
+            "root:x:0:0::/root:/bin/bash\nsvc:x:900:900::/:/bin/sh\nsvc:x:901:901::/:/bin/sh\n",
+        );
         s.group("root:x:0:\nsvc:x:900:\nsvc:x:901:\n");
         let m = mapped(
             "write_files:\n  - path: /etc/svc.conf\n    content: x\n    owner: svc:svc\n",
@@ -789,7 +794,11 @@ users:
         );
         let owners = Owners::default();
         bake(s.dir(), &m.outputs, &owners).expect("bake");
-        assert!(owners.borrow().contains(&(s.path("etc/svc.conf"), 900, 900)));
+        assert!(
+            owners
+                .borrow()
+                .contains(&(s.path("etc/svc.conf"), 900, 900))
+        );
     }
 
     /// With the whole file discarded, the "already defined in etc/passwd"
@@ -836,7 +845,10 @@ users:
             let host = Scratch::new("host-userdb");
             std::os::unix::fs::symlink(host.dir(), s.path(dir)).expect("symlink");
             let m = mapped("users:\n  - name: op\n    groups: [wheel]\n", s.dir());
-            assert!(bake(s.dir(), &m.outputs, &Owners::default()).is_err(), "{dir}");
+            assert!(
+                bake(s.dir(), &m.outputs, &Owners::default()).is_err(),
+                "{dir}"
+            );
             assert_empty(host.dir());
             assert!(!s.path("home/op").exists(), "{dir}");
         }

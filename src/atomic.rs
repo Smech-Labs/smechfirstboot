@@ -143,7 +143,10 @@ mod tests {
         let s = Scratch::new("noparent");
         let p = s.path("nope/cred");
         let e = write(&p, b"x", 0o644).expect_err("no parent");
-        assert!(e.to_string().starts_with(&format!("{}: ", p.display())), "{e}");
+        assert!(
+            e.to_string().starts_with(&format!("{}: ", p.display())),
+            "{e}"
+        );
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 

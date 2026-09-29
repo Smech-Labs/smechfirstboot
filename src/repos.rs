@@ -186,10 +186,15 @@ pub fn check(repo: &Repo, earlier: &[&Repo], configured: &[Configured]) -> Resul
             "name must be non-empty and only [A-Za-z0-9._-], and may not start with a dot".into(),
         );
     }
-    if earlier.iter().any(|e| e.name.eq_ignore_ascii_case(&repo.name)) {
-        return Err("a repository of this name is already in the seed; drop-in filenames \
+    if earlier
+        .iter()
+        .any(|e| e.name.eq_ignore_ascii_case(&repo.name))
+    {
+        return Err(
+            "a repository of this name is already in the seed; drop-in filenames \
              are lowercased, so two names differing only in case land on the same file"
-            .into());
+                .into(),
+        );
     }
     let own = dropin_path(&repo.name, repo.priority);
     if let Some(c) = configured
@@ -429,7 +434,17 @@ mod tests {
         assert!(check(&url("../x", &[]), &[], &[]).is_err());
         assert!(check(&url("BASE", &[]), &[&base], &[]).is_err());
         assert!(check(&repo("Base"), &[], &[]).is_err());
-        assert!(check(&Repo { tuf_root: None, ..url("B", &[]) }, &[], &[]).is_err());
+        assert!(
+            check(
+                &Repo {
+                    tuf_root: None,
+                    ..url("B", &[])
+                },
+                &[],
+                &[]
+            )
+            .is_err()
+        );
     }
 
     /// pkg's load_dir refuses two enabled drop-ins of one name, so a seed
@@ -438,12 +453,19 @@ mod tests {
     fn a_name_configured_at_another_path_is_a_duplicate() {
         let base = url("Base", &[]);
         let other = [configured_at("Base", true, "20-base.toml")];
-        assert!(check(&base, &[], &other).unwrap_err().contains("20-base.toml"));
+        assert!(
+            check(&base, &[], &other)
+                .unwrap_err()
+                .contains("20-base.toml")
+        );
         let same = [configured_at("Base", true, "00-base.toml")];
         assert!(check(&base, &[], &same).is_ok());
         let parked = [configured_at("Base", false, "20-base.toml")];
         assert!(check(&base, &[], &parked).is_ok());
-        let disabled = Repo { enabled: false, ..url("Base", &[]) };
+        let disabled = Repo {
+            enabled: false,
+            ..url("Base", &[])
+        };
         assert!(check(&disabled, &[], &other).is_ok());
     }
 
@@ -457,12 +479,21 @@ mod tests {
         let dropped = settle(&[&b, &c], &[]);
         assert_eq!(dropped.iter().map(|d| d.0).collect::<Vec<_>>(), [0, 1]);
         // A disabled provider, in the seed or on the target, is not loaded.
-        let off = Repo { enabled: false, ..url("A", &[]) };
+        let off = Repo {
+            enabled: false,
+            ..url("A", &[])
+        };
         assert_eq!(settle(&[&off, &b], &[]).len(), 1);
-        assert_eq!(settle(&[&b], &[configured_at("A", false, "00-a.toml")]).len(), 1);
+        assert_eq!(
+            settle(&[&b], &[configured_at("A", false, "00-a.toml")]).len(),
+            1
+        );
         assert!(settle(&[&b], &[configured_at("A", true, "00-a.toml")]).is_empty());
         // The seed's own file replaces the target's copy.
-        assert_eq!(settle(&[&off, &b], &[configured_at("A", true, "00-a.toml")]).len(), 1);
+        assert_eq!(
+            settle(&[&off, &b], &[configured_at("A", true, "00-a.toml")]).len(),
+            1
+        );
     }
 
     #[test]
@@ -499,8 +530,11 @@ mod tests {
         )
         .expect("write");
 
-        std::fs::write(repos_d.join("30-seeded.toml"), render(&url("Seeded", &[]), None))
-            .expect("write");
+        std::fs::write(
+            repos_d.join("30-seeded.toml"),
+            render(&url("Seeded", &[]), None),
+        )
+        .expect("write");
 
         assert_eq!(
             configured(dir),

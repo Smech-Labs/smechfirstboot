@@ -133,7 +133,11 @@ fn dump_on_loop(root: &Path, image: &Path) -> std::process::Output {
         .arg(image)
         .output()
         .expect("run losetup");
-    assert!(lo.status.success(), "losetup: {}", String::from_utf8_lossy(&lo.stderr));
+    assert!(
+        lo.status.success(),
+        "losetup: {}",
+        String::from_utf8_lossy(&lo.stderr)
+    );
     let dev = String::from_utf8_lossy(&lo.stdout).trim().to_string();
     let out = Command::new(BIN)
         .arg("--dump")
