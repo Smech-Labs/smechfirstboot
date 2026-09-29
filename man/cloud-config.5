@@ -327,9 +327,10 @@ installation will run after the network is up\.
 .PP
 Deliberately absent, and not planned: Ansible, Chef, Puppet, apt, snap, disk
 partitioning, and the rest of cloud\-init's module surface\. Disk resizing is
-\f[CR]systemd\-repart\f[R] and \f[CR]x\-systemd\.growfs\f[R], declared in the image\. Network
-configuration beyond handing \f[CR]network\-config\f[R] to \f[CR]systemd\-network\-generator\f[R]
-is out of scope; there is no netplan translator here\.
+\f[CR]systemd\-repart\f[R] and \f[CR]x\-systemd\.growfs\f[R], declared in the image\. A
+\f[CR]network\-config\f[R] document is currently ignored, with a warning, and refused
+by offline mode; it will be translated for addressing only\. Anything beyond
+that is out of scope; there is no netplan translator here\.
 
 .SS "SEE ALSO"
 .PP

@@ -84,8 +84,9 @@ Deliberately, and not by omission:
 - **No wider cloud-config surface.** No Ansible, Chef, Puppet, apt, snap, disk
   partitioning -- none of the roughly 90 modules cloud-init grew. An unknown
   keyword is a warning and a skip, never a failed boot.
-- **No network configuration beyond passthrough.** A `network-config` document
-  is handed to `systemd-network-generator` or written as a credential. There is
+- **No network configuration, yet.** A `network-config` document is currently
+  ignored, with a warning; offline mode refuses it. M9 will translate
+  addressing only (v2 ethernets, v1 physical) into a `.network` file. There is
   no netplan translator here and there is not going to be one.
 - **No HTTP metadata service, yet.** IMDS is deferred, not rejected. If it
   lands it lands as two hardcoded requests over a plain `TcpStream` -- no HTTP

@@ -261,6 +261,9 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     let mut seed = seed;
     let user_data = seed.user_data.take();
+    if seed.network_config.is_some() {
+        eprintln!("<4>instance-setup: network-config present but not applied (not implemented yet, M9)");
+    }
     // Release the seed before writing anything: the documents are in memory,
     // and PLAN.md 9 wants a hostile filesystem unmounted at the first moment
     // it is no longer needed.
@@ -536,8 +539,22 @@ mod tests {
         }
     }
 
-    /// network-config is still unmapped (M9); live mode ignores it, offline
-    /// cannot pretend it was applied.
+    /// Live mode ignored it without a word, and the instance came up without
+    /// its network and no trace of why.
+    #[test]
+    fn live_mode_says_it_ignores_network_config_and_still_maps_user_data() {
+        let s = Scratch::new("livenet");
+        s.write("drive/user-data", b"#cloud-config\nhostname: x\n");
+        s.write("drive/meta-data", b"instance-id: x\n");
+        s.write("drive/network-config", b"version: 2\n");
+        let mut a = args_at(&s.path("root"));
+        a.seed.config_drive = Some(s.path("drive"));
+        provision(&a).expect("provision");
+        assert!(s.path("root/run/credstore/tmpfiles.extra").is_file());
+    }
+
+    /// network-config is still unmapped (M9); offline cannot pretend it was
+    /// applied.
     #[test]
     fn bake_refuses_a_seed_with_network_config() {
         let s = Scratch::new("bakenet");

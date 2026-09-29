@@ -49,6 +49,9 @@ OpenStack\. Documents at \f[CR]openstack/latest/meta_data\.json\f[R],
 NoCloud, which is what local libvirt tooling emits\. Documents at
 \f[CR]meta\-data\f[R], \f[CR]user\-data\f[R] and \f[CR]network\-config\f[R]\.
 .PP
+\f[CR]network\-config\f[R] and \f[CR]network_data\.json\f[R] are read but not yet applied: a
+seed carrying one is warned about and its user\-data still processed\.
+.PP
 The label search is case\-insensitive: a lowercase label often reaches the
 medium uppercased, because iso9660 volume identifiers are conventionally upper
 case\.

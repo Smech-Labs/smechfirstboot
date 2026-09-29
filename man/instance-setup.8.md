@@ -50,6 +50,9 @@ A seed is found by filesystem label, on iso9660 or vfat:
 :   NoCloud, which is what local libvirt tooling emits. Documents at
     `meta-data`, `user-data` and `network-config`.
 
+`network-config` and `network_data.json` are read but not yet applied: a
+seed carrying one is warned about and its user-data still processed.
+
 The label search is case-insensitive: a lowercase label often reaches the
 medium uppercased, because iso9660 volume identifiers are conventionally upper
 case.

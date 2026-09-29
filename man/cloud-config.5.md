@@ -320,9 +320,10 @@ installation will run after the network is up.
 
 Deliberately absent, and not planned: Ansible, Chef, Puppet, apt, snap, disk
 partitioning, and the rest of cloud-init's module surface. Disk resizing is
-`systemd-repart` and `x-systemd.growfs`, declared in the image. Network
-configuration beyond handing `network-config` to `systemd-network-generator`
-is out of scope; there is no netplan translator here.
+`systemd-repart` and `x-systemd.growfs`, declared in the image. A
+`network-config` document is currently ignored, with a warning, and refused
+by offline mode; it will be translated for addressing only. Anything beyond
+that is out of scope; there is no netplan translator here.
 
 ## SEE ALSO
 
