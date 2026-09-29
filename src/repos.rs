@@ -30,6 +30,9 @@ use crate::interpret::cloud_config::Repo;
 const REPOS_D: &str = "/etc/pkg/repos.d";
 const PKG_DIR: &str = "/etc/pkg";
 
+/// First line of every drop-in this writes, so a later run can tell its own.
+const HEADER: &str = "# Written by instance-setup from the instance seed.";
+
 /// A repository name is used unquoted as part of a filename, so it is the one
 /// field in a seed that can escape the directory it is meant to land in.
 ///
@@ -67,7 +70,8 @@ pub fn anchor_path(name: &str) -> String {
 /// seeded one diff cleanly.
 pub fn render(repo: &Repo, anchor: Option<&str>) -> String {
     let mut out = String::new();
-    out.push_str("# Written by instance-setup from the instance seed.\n");
+    out.push_str(HEADER);
+    out.push('\n');
     out.push_str(&format!("name = \"{}\"\n", escape_toml(&repo.name)));
 
     if let Some(url) = &repo.url {
@@ -126,6 +130,8 @@ pub struct Configured {
     pub enabled: bool,
     /// On-target path, comparable with [`dropin_path`].
     pub path: String,
+    /// Written by an earlier run: rewritten or revoked by this one.
+    pub ours: bool,
 }
 
 /// The drop-ins already configured on the target.
@@ -170,6 +176,7 @@ pub fn configured(root: &Path) -> Vec<Configured> {
                 name,
                 enabled,
                 path: format!("{REPOS_D}/{file}"),
+                ours: text.lines().next() == Some(HEADER),
             });
         }
     }
@@ -417,6 +424,7 @@ mod tests {
             name: name.into(),
             enabled,
             path: format!("{REPOS_D}/{file}"),
+            ours: false,
         }
     }
 
@@ -497,11 +505,18 @@ mod tests {
         )
         .expect("write");
 
+        std::fs::write(repos_d.join("30-seeded.toml"), render(&url("Seeded", &[]), None))
+            .expect("write");
+
         assert_eq!(
             configured(dir),
             [
                 configured_at("Base", true, "10-base.toml"),
                 configured_at("Off", false, "20-off.toml"),
+                Configured {
+                    ours: true,
+                    ..configured_at("Seeded", true, "30-seeded.toml")
+                },
             ]
         );
     }

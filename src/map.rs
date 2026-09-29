@@ -99,8 +99,11 @@ impl Mapped {
 
 /// Where a per-user sudoers drop-in goes. `50-` so an image's own policy can
 /// sort before or after it deliberately.
+const SUDOERS_D: &str = "/etc/sudoers.d";
+const SUDOERS_PREFIX: &str = "50-instance-setup-";
+
 fn sudoers_path(user: &str) -> String {
-    format!("/etc/sudoers.d/50-instance-setup-{user}")
+    format!("{SUDOERS_D}/{SUDOERS_PREFIX}{user}")
 }
 
 /// Reserve an id the seed named by number.
@@ -142,8 +145,51 @@ pub fn map(cfg: &CloudConfig, root: &Path, target: Target) -> Mapped {
     map_hostname(cfg, &mut m);
     map_repos(cfg, root, &mut m);
     map_write_files(cfg, &mut m);
+    if target == Target::Live {
+        revoke_stale(root, &mut m);
+    }
 
     m
+}
+
+/// `f+` only rewrites the files this seed still names, so a sudo grant or a
+/// repository dropped from the seed would outlive it forever. Remove every
+/// file an earlier run wrote that this one did not; `systemd-tmpfiles-setup`
+/// runs with `--remove`. Live only: a bake has no boot to apply `r` on.
+fn revoke_stale(root: &Path, m: &mut Mapped) {
+    let written: Vec<String> = m
+        .outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::Tmpfiles(line) => line.strip_prefix("f+ ")?.split(' ').next(),
+            _ => None,
+        })
+        .map(str::to_string)
+        .collect();
+    let sudoers = std::fs::read_dir(root.join(SUDOERS_D.trim_start_matches('/')))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|f| f.starts_with(SUDOERS_PREFIX))
+        .map(|f| format!("{SUDOERS_D}/{f}"));
+    let dropins = repos::configured(root)
+        .into_iter()
+        .filter(|c| c.ours)
+        .map(|c| c.path);
+    let mut stale: Vec<String> = sudoers
+        .chain(dropins)
+        .filter(|p| !written.contains(p))
+        .collect();
+    stale.sort();
+    for path in stale {
+        if is_literal_tmpfiles_path(&path) {
+            m.warn(format!("{path}: no longer granted by the seed, removed"));
+            m.outputs.push(Output::Tmpfiles(format!("r {path}\n")));
+        } else {
+            m.warn(format!("{path}: no longer granted by the seed, cannot remove it"));
+        }
+    }
 }
 
 fn reserve_seeded_ids(cfg: &CloudConfig, alloc: &mut Allocator, m: &mut Mapped) {
@@ -347,7 +393,12 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
         return;
     }
 
-    let configured = repos::configured(root);
+    let mut configured = repos::configured(root);
+    // Live mode rewrites or revokes every drop-in an earlier run wrote, so
+    // one at an old priority is no duplicate of the seed's new one.
+    if m.target == Target::Live {
+        configured.retain(|c| !c.ours);
+    }
     let mut kept: Vec<&cloud_config::Repo> = Vec::new();
     let mut files: Vec<Vec<Output>> = Vec::new();
 
@@ -493,9 +544,9 @@ const TMPFILES_ARG_MAX: usize = 4095;
 /// A `tmpfiles.d` line creating a file with the given contents.
 ///
 /// `f+` truncates and rewrites an existing file, where plain `f` leaves it
-/// alone. Rewriting is right here: the seed is the source of truth on every
-/// boot (PLAN.md 5.3), and a stale drop-in from a previous instance-id would
-/// otherwise survive forever.
+/// alone: the seed is the source of truth on every boot (PLAN.md 5.3). It
+/// refreshes only the files the seed still names; [`revoke_stale`] removes
+/// the rest.
 ///
 /// `Err` carries a reason for the caller to warn with. Contents that do not
 /// fit are the caller's problem to report, because a line dropped here is a
@@ -1173,6 +1224,62 @@ mod tests {
         let m = at(10);
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
         assert!(tmpfiles(&m)[0].starts_with("f+ /etc/pkg/repos.d/10-base.toml "));
+    }
+
+    /// Removing a grant from the seed must remove it from the machine, or
+    /// the account keeps root for good. A visudo-rejected body revokes too.
+    #[test]
+    fn a_grant_the_seed_no_longer_makes_is_removed() {
+        let s = crate::testutil::Scratch::new("map-revoke");
+        s.write("etc/sudoers.d/50-instance-setup-op", b"op ALL=(ALL) ALL\n");
+        s.write("etc/sudoers.d/50-instance-setup-keep", b"keep ALL=(ALL) ALL\n");
+        s.write("etc/sudoers.d/10-image", b"%wheel ALL=(ALL) ALL\n");
+        let old = cloud_config::Repo {
+            name: "Old".into(),
+            path: Some("/srv/old".into()),
+            ..cloud_config::Repo::default()
+        };
+        s.write("etc/pkg/repos.d/10-old.toml", repos::render(&old, None).as_bytes());
+        s.write("etc/pkg/repos.d/10-image.toml", b"name = \"Image\"\npath = \"/srv\"\n");
+        let seed = "users:\n  - name: op\n  - name: keep\n    sudo: ALL=(ALL) ALL\n";
+        let m = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Live);
+        let r: Vec<&str> = tmpfiles(&m)
+            .into_iter()
+            .filter(|l| l.starts_with("r "))
+            .collect();
+        assert_eq!(
+            r,
+            [
+                "r /etc/pkg/repos.d/10-old.toml\n",
+                "r /etc/sudoers.d/50-instance-setup-op\n"
+            ]
+        );
+        assert_eq!(m.warnings.len(), 2, "{:?}", m.warnings);
+        let offline = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Offline);
+        assert!(offline.warnings.is_empty(), "{:?}", offline.warnings);
+    }
+
+    /// An earlier run's drop-in at the old priority is revoked, not a
+    /// duplicate that refuses the new one.
+    #[test]
+    fn moving_a_seeded_repo_to_a_new_priority_replaces_it() {
+        let s = crate::testutil::Scratch::new("map-move");
+        let base = cloud_config::Repo {
+            name: "Base".into(),
+            path: Some("/srv/b".into()),
+            priority: 10,
+            ..cloud_config::Repo::default()
+        };
+        s.write("etc/pkg/repos.d/10-base.toml", repos::render(&base, None).as_bytes());
+        let m = map(
+            &CloudConfig::parse("repos:\n  - name: Base\n    path: /srv/b\n    priority: 20\n")
+                .expect("parse"),
+            s.dir(),
+            Target::Live,
+        );
+        let t = tmpfiles(&m);
+        assert!(t[0].starts_with("f+ /etc/pkg/repos.d/20-base.toml "), "{t:?}");
+        assert_eq!(t[1], "r /etc/pkg/repos.d/10-base.toml\n");
     }
 
     /// A local repository needs no anchor, and emitting one would be an error.

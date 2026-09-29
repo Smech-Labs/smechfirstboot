@@ -93,6 +93,11 @@ The rendered drop\-in is validated with \f[CR]visudo \-c\f[R] before it is writt
 A body that fails validation is dropped, with the reason logged and the
 account still created: losing the escalation is better than losing the
 account, and a malformed sudoers file breaks \f[CR]sudo\f[R] for everyone\.
+.IP
+A grant is revoked when a later seed drops it: any
+\f[CR]/etc/sudoers\.d/50\-instance\-setup\-*\f[R] the current seed does not produce,
+including one whose new body visudo refused, is removed on that boot\. A
+boot with no seed at all changes nothing\.
 .TP
 \f[B]\f[CB]system\f[B]\f[R]
 Boolean\. Makes the account a system account\.
@@ -232,6 +237,10 @@ neither of \f[CR]url\f[R] and \f[CR]path\f[R], an unknown key \-\- is a \f[I]loa
 load\-time error is not scoped to the drop\-in that causes it\. It refuses every
 later \f[CR]pkg\f[R] command, for every repository\. Writing one through would cost the
 operator the repositories that were correct\.
+.PP
+A drop\-in an earlier boot's seed wrote and the current one no longer produces
+is removed, as \f[CR]sudo\f[R] grants are\. Drop\-ins not written by
+\f[B]instance\-setup\f[R](8) are never touched\.
 .PP
 A trust anchor larger than 4095 bytes cannot be carried, and is reported\. See
 the NOTES section of \f[B]instance\-setup\f[R](8)\.

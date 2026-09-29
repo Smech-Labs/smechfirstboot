@@ -91,7 +91,9 @@ Three places take strings from the seed and hand them somewhere that cares:
   drop-in is checked with `visudo -c` before it is written; a body that fails
   is dropped with the reason logged and the *user record still written*, since
   losing the escalation is better than losing the account. A malformed drop-in
-  that landed would break `sudo` for every account on the system.
+  that landed would break `sudo` for every account on the system. A grant a
+  later seed drops, or whose new body visudo refuses, is removed on that boot;
+  with no seed present nothing is revoked, so pulling the seed does not.
 - **Commands.** `runcmd`, `fbootcmd` and `packages` are executed as argv,
   never through a shell, and are stored as a JSON array of argv arrays so that
   property is structural rather than remembered.

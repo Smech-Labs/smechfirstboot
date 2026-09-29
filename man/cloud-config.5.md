@@ -95,6 +95,11 @@ A list of user definitions. Each entry is a mapping:
     account still created: losing the escalation is better than losing the
     account, and a malformed sudoers file breaks `sudo` for everyone.
 
+    A grant is revoked when a later seed drops it: any
+    `/etc/sudoers.d/50-instance-setup-*` the current seed does not produce,
+    including one whose new body visudo refused, is removed on that boot. A
+    boot with no seed at all changes nothing.
+
 `system`
 :   Boolean. Makes the account a system account.
 
@@ -227,6 +232,10 @@ neither of `url` and `path`, an unknown key -- is a *load-time* error, and a
 load-time error is not scoped to the drop-in that causes it. It refuses every
 later `pkg` command, for every repository. Writing one through would cost the
 operator the repositories that were correct.
+
+A drop-in an earlier boot's seed wrote and the current one no longer produces
+is removed, as `sudo` grants are. Drop-ins not written by
+**instance-setup**(8) are never touched.
 
 A trust anchor larger than 4095 bytes cannot be carried, and is reported. See
 the NOTES section of **instance-setup**(8).
