@@ -118,6 +118,10 @@ impl<'a> Baker<'a> {
             .into_iter()
             .collect();
         let existing = ids::Allocator::new(&self.root);
+        // Written without under_root below; a dummy leaf so the directories
+        // themselves are checked.
+        self.check_under_root(&self.root.join(USERDB).join("x"))?;
+        self.check_under_root(&self.root.join(BAKED_MARKER))?;
 
         let mut records = Vec::new();
         for out in outputs {
@@ -299,7 +303,10 @@ impl<'a> Baker<'a> {
         });
         let home = match home {
             Some((dir, skel)) => {
-                Some((self.under_root(&dir)?, id_val, gid, self.under_root(&skel)?))
+                let skel = self.under_root(&skel)?;
+                // copy_skel's read_dir follows a symlinked skel itself.
+                self.refuse_symlink(&skel)?;
+                Some((self.under_root(&dir)?, id_val, gid, skel))
             }
             None => None,
         };
@@ -439,13 +446,18 @@ impl<'a> Baker<'a> {
             if dir == self.root || !dir.starts_with(&self.root) {
                 break;
             }
-            if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-                return Err(invalid(format!(
-                    "{}: is a symlink in the target, refusing to follow it",
-                    dir.display()
-                )));
-            }
+            self.refuse_symlink(dir)?;
             at = dir.parent();
+        }
+        Ok(())
+    }
+
+    fn refuse_symlink(&self, path: &Path) -> io::Result<()> {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(invalid(format!(
+                "{}: is a symlink in the target, refusing to follow it",
+                path.display()
+            )));
         }
         Ok(())
     }
@@ -785,6 +797,42 @@ users:
                 .next()
                 .is_none()
         );
+    }
+
+    fn assert_empty(dir: &Path) {
+        let left: Vec<_> = std::fs::read_dir(dir).expect("read").collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// read_dir follows a symlinked skel on the HOST, and every file behind
+    /// it was copied into the new home, owned by the new account.
+    #[test]
+    fn a_symlinked_skel_is_not_copied_from_the_host() {
+        let s = target();
+        let host = Scratch::new("host-skel");
+        host.write("id_ed25519", b"secret\n");
+        std::fs::remove_dir_all(s.path("etc/skel")).expect("rm skel");
+        std::os::unix::fs::symlink(host.dir(), s.path("etc/skel")).expect("symlink");
+        let m = mapped("users:\n  - name: op\n", s.dir());
+        let err = bake(s.dir(), &m.outputs, &Owners::default()).expect_err("refused");
+        assert!(err.to_string().contains("etc/skel"), "{err}");
+        assert!(!s.path("home/op").exists());
+        assert!(!s.path("etc/userdb").exists());
+    }
+
+    /// etc/userdb and etc/instance-setup went straight to mkdir_p and the
+    /// atomic write, which follow a link onto the host's /etc/userdb.
+    #[test]
+    fn a_symlinked_userdb_or_marker_dir_is_not_followed() {
+        for dir in ["etc/userdb", "etc/instance-setup"] {
+            let s = target();
+            let host = Scratch::new("host-userdb");
+            std::os::unix::fs::symlink(host.dir(), s.path(dir)).expect("symlink");
+            let m = mapped("users:\n  - name: op\n    groups: [wheel]\n", s.dir());
+            assert!(bake(s.dir(), &m.outputs, &Owners::default()).is_err(), "{dir}");
+            assert_empty(host.dir());
+            assert!(!s.path("home/op").exists(), "{dir}");
+        }
     }
 
     #[test]
