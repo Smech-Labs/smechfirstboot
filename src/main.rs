@@ -102,14 +102,15 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 /// Locate a seed and read its documents. A mounted seed is unmounted before
 /// this returns.
 fn acquire_seed(args: &Args) -> io::Result<Option<Seed>> {
-    acquire_seed_with(args, datasource::devices_for_labels)
+    acquire_seed_with(args, datasource::devices_for_labels, host_allows_search)
 }
 
-/// As [`acquire_seed`], with the by-label lookup injected so the wait loop
-/// runs under test without a device.
+/// As [`acquire_seed`], with the by-label lookup and the host check injected
+/// so both run under test without a device.
 fn acquire_seed_with(
     args: &Args,
     lookup: impl Fn(&[&str]) -> Vec<Option<std::path::PathBuf>>,
+    host_allows_search: impl Fn() -> bool,
 ) -> io::Result<Option<Seed>> {
     // Explicit files win over a named drive, which wins over searching.
     if args.seed.user_data_file.is_some() {
@@ -118,6 +119,16 @@ fn acquire_seed_with(
 
     if let Some(explicit) = args.seed.config_drive.as_ref() {
         return acquire_from(explicit, &args.root).map(Some);
+    }
+
+    // DESIGN.md 11.4: with no hypervisor behind it, a stick labelled cidata
+    // must not add accounts to an installed machine.
+    if args.root.join(offline::BAKED_MARKER).exists() && !host_allows_search() {
+        eprintln!(
+            "<5>instance-setup: baked root on bare metal, not searching for a seed \
+             (instance-setup.seed=search to override)"
+        );
+        return Ok(None);
     }
 
     let timeout = seed_wait(args);
@@ -168,6 +179,24 @@ fn seed_wait(args: &Args) -> Duration {
         None if args.root.join(offline::BAKED_MARKER).exists() => Duration::ZERO,
         None => SEED_WAIT_DEFAULT,
     }
+}
+
+/// A VM, where the hypervisor is behind the seed, or an explicit opt-in on the
+/// kernel command line. Failing to run systemd-detect-virt counts as bare
+/// metal.
+fn host_allows_search() -> bool {
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    cmdline_opts_in(&cmdline)
+        || std::process::Command::new("systemd-detect-virt")
+            .args(["--vm", "--quiet"])
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+fn cmdline_opts_in(cmdline: &str) -> bool {
+    cmdline
+        .split_whitespace()
+        .any(|w| w == "instance-setup.seed=search")
 }
 
 /// Assemble a seed from documents named directly on the command line.
@@ -636,7 +665,7 @@ mod tests {
             }
             found
         };
-        let seed = acquire_seed_with(&a, lookup)
+        let seed = acquire_seed_with(&a, lookup, || true)
             .expect("acquire")
             .expect("found");
         assert_eq!(seed.layout, Layout::NoCloud);
@@ -650,10 +679,14 @@ mod tests {
         a.seed_timeout = Some(Duration::from_millis(250));
         let calls = std::cell::Cell::new(0);
         let start = Instant::now();
-        let got = acquire_seed_with(&a, |labels: &[&str]| {
-            calls.set(calls.get() + 1);
-            vec![None; labels.len()]
-        })
+        let got = acquire_seed_with(
+            &a,
+            |labels: &[&str]| {
+                calls.set(calls.get() + 1);
+                vec![None; labels.len()]
+            },
+            || true,
+        )
         .expect("acquire");
         assert!(got.is_none());
         assert!(start.elapsed() >= Duration::from_millis(250));
@@ -662,12 +695,73 @@ mod tests {
 
         a.seed_timeout = Some(Duration::ZERO);
         calls.set(0);
-        let got = acquire_seed_with(&a, |labels: &[&str]| {
-            calls.set(calls.get() + 1);
-            vec![None; labels.len()]
-        });
+        let got = acquire_seed_with(
+            &a,
+            |labels: &[&str]| {
+                calls.set(calls.get() + 1);
+                vec![None; labels.len()]
+            },
+            || true,
+        );
         assert!(got.expect("acquire").is_none());
         assert_eq!(calls.get(), 1, "zero still looks once");
+    }
+
+    /// SEC-6: a stick labelled cidata at a later boot of an installed bare
+    /// metal machine added an account with sudo.
+    #[test]
+    fn a_baked_root_on_bare_metal_does_not_search() {
+        let s = Scratch::new("baremetal");
+        s.write("drive/user-data", b"#cloud-config\n");
+        s.write(offline::BAKED_MARKER, b"instance-setup\n");
+        let mut a = args_at(s.dir());
+        a.seed_timeout = Some(Duration::ZERO);
+        let calls = std::cell::Cell::new(0);
+        let lookup = |labels: &[&str]| {
+            calls.set(calls.get() + 1);
+            let mut found = vec![None; labels.len()];
+            found[1] = Some(s.path("drive"));
+            found
+        };
+
+        assert!(
+            acquire_seed_with(&a, lookup, || false)
+                .expect("acquire")
+                .is_none()
+        );
+        assert_eq!(calls.get(), 0, "the label search ran");
+        assert!(
+            acquire_seed_with(&a, lookup, || true)
+                .expect("acquire")
+                .is_some()
+        );
+
+        // An explicit seed is the operator's choice, VM or not.
+        a.seed.config_drive = Some(s.path("drive"));
+        assert!(
+            acquire_seed_with(&a, lookup, || false)
+                .expect("acquire")
+                .is_some()
+        );
+
+        // A root that was never baked (live-usb) searches as before.
+        std::fs::remove_file(s.path(offline::BAKED_MARKER)).expect("rm");
+        a.seed.config_drive = None;
+        assert!(
+            acquire_seed_with(&a, lookup, || false)
+                .expect("acquire")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_kernel_command_line_opt_in_is_one_exact_word() {
+        assert!(cmdline_opts_in(
+            "root=/dev/vda2 instance-setup.seed=search quiet\n"
+        ));
+        assert!(!cmdline_opts_in("root=/dev/vda2 quiet\n"));
+        assert!(!cmdline_opts_in("instance-setup.seed=searchx"));
+        assert!(!cmdline_opts_in("xinstance-setup.seed=search"));
     }
 
     /// The same for a named tree, which is the image-build and debugging path.
