@@ -378,11 +378,17 @@ impl CloudConfig {
             match key {
                 "path" => w.path = value.as_str().unwrap_or_default().to_string(),
                 "content" => w.content = value.as_str().unwrap_or_default().to_string(),
-                "permissions" => {
-                    if let Some(p) = non_empty(value) {
-                        w.permissions = p;
+                // YAML 1.2 reads unquoted `0600` as the integer 600, and cloud-init
+                // (YAML 1.1) takes it as octal: guessing either way can widen a
+                // secret, so only a string is a mode.
+                "permissions" => match value {
+                    Yaml::String(p) => w.permissions = p.clone(),
+                    _ => {
+                        return Err(
+                            "permissions must be a quoted octal string such as \"0600\"".into(),
+                        );
                     }
-                }
+                },
                 "owner" => {
                     if let Some(o) = non_empty(value) {
                         w.owner = o;
@@ -990,6 +996,24 @@ users:
             ))
             .expect("parse");
             assert_eq!(!cfg.write_files.is_empty(), ok, "{mode}");
+        }
+    }
+
+    /// An unquoted mode is an integer in YAML 1.2, and dropping it left the
+    /// file at the 0644 default: a secret made world-readable, no warning.
+    #[test]
+    fn an_unquoted_mode_is_refused_not_defaulted() {
+        for mode in ["0600", "0o600", "600"] {
+            let cfg = CloudConfig::parse(&format!(
+                "write_files:\n  - path: /etc/a\n    content: hi\n    permissions: {mode}\n"
+            ))
+            .expect("parse");
+            assert!(cfg.write_files.is_empty(), "{mode} was accepted");
+            assert!(
+                cfg.warnings.iter().any(|w| w.contains("quoted octal")),
+                "{mode}: {:?}",
+                cfg.warnings
+            );
         }
     }
 

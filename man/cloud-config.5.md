@@ -248,7 +248,9 @@ all, so a space shifts every later field along by one and a newline ends the
 line and leaves the rest of the value standing as a directive of its own:
 any file, mode and owner the seed chose, created as root.
 
-`permissions` defaults to `0644` and must be three or four octal digits.
+`permissions` defaults to `0644` and must be a quoted string of three or four
+octal digits. An unquoted `0600` is refused: YAML 1.2 reads it as the decimal
+integer 600, and guessing what was meant could leave a secret world-readable.
 `owner` defaults to `root:root`; a bare name means that user and a group of
 the same name. Both halves must be account names in the sense **users**
 describes, for the reason the paragraph above gives: they are fields of the
