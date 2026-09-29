@@ -79,7 +79,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("instance-setup: {e}");
+            eprintln!("<3>instance-setup: {e}");
             ExitCode::FAILURE
         }
     }

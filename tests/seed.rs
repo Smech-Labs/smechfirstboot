@@ -255,3 +255,22 @@ fn an_unrecognisable_image_names_every_filesystem_tried() {
     assert!(err.contains("iso9660"), "{err}");
     assert!(err.contains("vfat"), "{err}");
 }
+
+/// journald stores an unprefixed line at info, so `journalctl -p err` on a
+/// locked-root instance whose run failed showed nothing.
+#[test]
+fn a_failed_run_is_logged_at_err() {
+    let s = Scratch::new("fatal");
+    let ud = s.path().join("user-data");
+    std::fs::write(&ud, "- not\n- a mapping\n").expect("write");
+    let out = Command::new(instance_setup_bin())
+        .arg("--root")
+        .arg(s.path())
+        .arg("-u")
+        .arg(&ud)
+        .output()
+        .expect("run instance-setup");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("<3>instance-setup: "), "{stderr}");
+}
