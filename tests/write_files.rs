@@ -154,3 +154,20 @@ fn a_path_tmpfiles_would_expand_or_unescape_writes_nothing() {
         .collect();
     assert_eq!(names, ["ok.conf"]);
 }
+
+#[test]
+fn edge_spaces_and_a_bare_dash_land_verbatim() {
+    let seed = "#cloud-config\nwrite_files:\n  - path: /etc/lead\n    content: '   leading'\n  - path: /etc/trail\n    content: 'trailing   '\n  - path: /etc/dash\n    content: '-'\n  - path: /etc/blank\n    content: '  '\n";
+    let Some(s) = provision("edges", seed) else {
+        return;
+    };
+    for (name, want) in [
+        ("lead", "   leading"),
+        ("trail", "trailing   "),
+        ("dash", "-"),
+        ("blank", "  "),
+    ] {
+        let got = std::fs::read_to_string(s.path().join("root/etc").join(name)).expect(name);
+        assert_eq!(got, want, "{name}");
+    }
+}

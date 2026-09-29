@@ -631,11 +631,23 @@ pub fn is_literal_tmpfiles_path(s: &str) -> bool {
 ///   sudoers body containing `%wheel`, which is entirely ordinary syntax.
 ///   `%%` is the literal.
 fn escape_tmpfiles(s: &str) -> String {
-    s.replace('\\', "\\\\")
+    let escaped = s
+        .replace('\\', "\\\\")
         .replace('\n', "\\n")
         .replace('\t', "\\t")
         .replace('\r', "\\r")
-        .replace('%', "%%")
+        .replace('%', "%%");
+    // tmpfiles trims the argument and reads a bare `-` as no argument.
+    if escaped == "-" {
+        return "\\x2d".into();
+    }
+    let body = escaped.trim_matches(' ');
+    if body.is_empty() {
+        return "\\x20".repeat(escaped.len());
+    }
+    let lead = escaped.len() - escaped.trim_start_matches(' ').len();
+    let trail = escaped.len() - escaped.trim_end_matches(' ').len();
+    format!("{}{body}{}", "\\x20".repeat(lead), "\\x20".repeat(trail))
 }
 
 #[cfg(test)]
@@ -1012,6 +1024,15 @@ mod tests {
         assert_eq!(escape_tmpfiles("100%"), "100%%");
         // and the backslash pass must not double-escape it
         assert_eq!(escape_tmpfiles("\\%"), "\\\\%%");
+    }
+
+    #[test]
+    fn edge_spaces_and_a_bare_dash_survive_tmpfiles_parsing() {
+        assert_eq!(escape_tmpfiles("  a b "), "\\x20\\x20a b\\x20");
+        assert_eq!(escape_tmpfiles("   "), "\\x20\\x20\\x20");
+        assert_eq!(escape_tmpfiles("-"), "\\x2d");
+        assert_eq!(escape_tmpfiles("--"), "--");
+        assert_eq!(escape_tmpfiles(" \n"), "\\x20\\n");
     }
 
     /// A line whose argument exceeds the limit is dropped by tmpfiles with no
