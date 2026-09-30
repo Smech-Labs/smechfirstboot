@@ -573,7 +573,7 @@ fn check_file_fields(path: &str, mode: &str, user: &str, group: &str) -> Result<
 /// line. Fields have no escaping at all: a space shifts every later field
 /// along by one, and a newline ends the line outright and leaves the rest
 /// standing as a directive of its own. The parser refuses seed text that
-/// would break this and [`tmpfiles_file_line_owned`] refuses it again at the
+/// would break this and `tmpfiles_file_line_owned` refuses it again at the
 /// point the line is rendered, so both call one rule rather than two copies.
 pub fn is_single_tmpfiles_field(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c.is_ascii_whitespace() || c.is_control())

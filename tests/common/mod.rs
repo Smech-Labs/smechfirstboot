@@ -1,8 +1,8 @@
 //! Helpers shared by the integration tests.
 //!
-//! `tests/` cannot import from the crate: it is a `[[bin]]` with no library
-//! target. So this is a second, smaller copy of `src/testutil.rs` rather than
-//! a use of it -- but one copy for both suites, not one per suite.
+//! `src/testutil.rs` is `cfg(test)` and so out of reach from `tests/`. This is
+//! a second, smaller copy of it -- but one copy for both suites, not one per
+//! suite.
 
 use std::path::{Path, PathBuf};
 

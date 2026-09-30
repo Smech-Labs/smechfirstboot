@@ -92,7 +92,7 @@ fn fsync_dir(dir: &Path) -> io::Result<()> {
 /// Process-unique suffix for the staging name. No RNG (that is what pulled in
 /// fastrand/getrandom via tempfile); the target path is content-keyed, so this
 /// only guards against concurrent runs and crash leftovers.
-pub(crate) fn uniq() -> String {
+pub fn uniq() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()

@@ -14,20 +14,13 @@
 #![forbid(unsafe_code)]
 
 mod args;
-mod atomic;
-mod datasource;
-mod ids;
-mod interpret;
-mod map;
-mod mount;
-mod offline;
+// The lib's copy is cfg(test) there and unreachable here; this one only
+// needs Scratch.
 #[cfg(test)]
-mod property;
-mod repos;
-mod sink;
-#[cfg(test)]
+#[allow(dead_code)]
 mod testutil;
-mod userdb;
+
+use instance_setup::{atomic, datasource, interpret, map, mount, offline, sink};
 
 use std::io;
 use std::path::Path;
