@@ -525,7 +525,7 @@ fn mkdir_p(dir: &Path) -> io::Result<()> {
     }
     match std::fs::create_dir(dir) {
         Ok(()) => atomic::set_mode(dir, 0o755),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
         Err(e) => Err(atomic::at(dir)(e)),
     }
 }
@@ -933,6 +933,16 @@ users:
             assert!(bake(s.dir(), &[out], &Owners::default()).is_err());
         }
         assert!(!s.path(BAKED_MARKER).exists());
+    }
+
+    #[test]
+    fn mkdir_p_over_a_file_is_an_error() {
+        let s = Scratch::new("mkdir-file");
+        s.write("a/b", b"x");
+        assert!(mkdir_p(&s.path("a/b")).is_err());
+        assert!(mkdir_p(&s.path("a/b/c")).is_err());
+        mkdir_p(&s.path("a/c/d")).expect("mkdir");
+        assert!(s.path("a/c/d").is_dir());
     }
 
     /// The real chown, as the process's own ids so it needs no privilege.
