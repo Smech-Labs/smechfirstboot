@@ -182,6 +182,14 @@ mod tests {
         );
     }
 
+    /// Only a missing file is "no commands"; anything else there is an error.
+    #[test]
+    fn an_unreadable_command_file_is_not_absence() {
+        let s = Scratch::new("dircmds");
+        std::fs::create_dir_all(s.0.join("run/instance-setup/commands.json")).expect("mkdir");
+        assert!(Sink::new(&s.0).read_commands().is_err());
+    }
+
     #[test]
     fn commands_round_trip_as_argv() {
         let s = Scratch::new("cmds");

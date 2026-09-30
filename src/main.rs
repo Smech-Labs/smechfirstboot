@@ -485,14 +485,16 @@ mod tests {
     fn run_commands_reads_the_sink_and_survives_a_failure() {
         let s = Scratch::new("cmds");
         let sink = sink::Sink::new(s.dir());
+        let ran = s.dir().join("ran");
         sink.apply(&[
             map::Output::Command(vec!["/bin/false".into()]),
-            map::Output::Command(vec!["/bin/true".into()]),
+            map::Output::Command(vec!["/bin/touch".into(), ran.display().to_string()]),
         ])
         .expect("apply");
 
         let code = run_commands(&args_at(s.dir())).expect("run");
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        assert!(ran.exists());
     }
 
     /// The probe writes a real credential. Without it the mode reports success

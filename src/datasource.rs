@@ -222,6 +222,7 @@ mod tests {
         s.write("meta-data", &vec![b'x'; DOCUMENT_MAX as usize]);
         let read = read_optional(&s.0.join("meta-data")).expect("at the cap");
         assert_eq!(read.map(|v| v.len()), Some(DOCUMENT_MAX as usize));
+        assert_eq!(DOCUMENT_MAX, 4 << 20);
 
         s.write("user-data", &vec![b'x'; DOCUMENT_MAX as usize + 1]);
         let err = read_optional(&s.0.join("user-data")).expect_err("over the cap");

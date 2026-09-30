@@ -890,6 +890,15 @@ users:
         assert_eq!(c.groups[1].members, vec!["alice", "bob"]);
     }
 
+    /// An empty string is no value, whichever key and spelling carries it.
+    #[test]
+    fn empty_strings_are_absent() {
+        let c = parse("users:\n  - name: op\n    shell: ''\n    groups: ['', wheel]\n");
+        assert!(c.users[0].shell.is_none());
+        assert_eq!(c.users[0].groups, vec!["wheel"]);
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    }
+
     #[test]
     fn comma_separated_and_list_groups_are_the_same() {
         let a = parse("users:\n  - name: op\n    groups: wheel, users\n");

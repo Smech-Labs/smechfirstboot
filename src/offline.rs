@@ -935,6 +935,67 @@ users:
         assert!(!s.path(BAKED_MARKER).exists());
     }
 
+    /// An etc/group entry stands in for the seed's group record only; the
+    /// user of that name still gets its own.
+    #[test]
+    fn a_group_already_in_etc_group_still_bakes_its_user() {
+        let s = target();
+        let m = mapped("users:\n  - name: op\n", s.dir());
+        let gid = json_credential(&m, "userdb.group.op")["gid"].clone();
+        s.group(&format!("root:x:0:\nop:x:{gid}:\n"));
+        bake(s.dir(), &m.outputs, &Owners::default()).expect("bake");
+        assert!(s.path("etc/userdb/op.user").is_file());
+        assert!(!s.path("etc/userdb/op.group").exists());
+    }
+
+    fn json_credential(m: &map::Mapped, name: &str) -> Value {
+        m.outputs
+            .iter()
+            .find_map(|o| match o {
+                Output::Credential { name: n, value } if n == name => {
+                    serde_json::from_str(value).ok()
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    #[test]
+    fn a_record_name_that_is_not_a_filename_is_refused() {
+        let s = target();
+        for name in ["", "a/b", ".hidden"] {
+            let out = Output::Credential {
+                name: format!("userdb.user.{name}"),
+                value: "{}".into(),
+            };
+            let err = bake(s.dir(), &[out], &Owners::default()).expect_err(name);
+            assert!(err.to_string().contains("not a usable name"), "{err}");
+        }
+    }
+
+    /// Only a missing skel is an empty one.
+    #[test]
+    fn a_skel_that_is_not_a_directory_is_an_error() {
+        let s = target();
+        std::fs::remove_dir_all(s.path("etc/skel")).expect("rm skel");
+        s.write("etc/skel", b"not a dir\n");
+        let m = mapped("users:\n  - name: op\n", s.dir());
+        let err = bake(s.dir(), &m.outputs, &Owners::default()).expect_err("refused");
+        assert!(err.to_string().contains("etc/skel"), "{err}");
+    }
+
+    /// Symlinks above the root are the host's business, not the target's.
+    #[test]
+    fn a_root_reached_through_a_symlink_bakes() {
+        let s = target();
+        let host = Scratch::new("via-link");
+        let via = host.path("root");
+        std::os::unix::fs::symlink(s.dir(), &via).expect("symlink");
+        let m = mapped("users:\n  - name: op\n", &via);
+        bake(&via, &m.outputs, &Owners::default()).expect("bake");
+        assert!(s.path("etc/userdb/op.user").is_file());
+    }
+
     #[test]
     fn mkdir_p_over_a_file_is_an_error() {
         let s = Scratch::new("mkdir-file");

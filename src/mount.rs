@@ -161,6 +161,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("is-order-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
 
+        // Pinned to the spec rather than to the constant this test reads.
+        assert_eq!(ISO9660_MAGIC_OFFSET, 32769);
         let iso = dir.join("looks-like.iso");
         let mut bytes = vec![0u8; ISO9660_MAGIC_OFFSET as usize + 5];
         bytes[ISO9660_MAGIC_OFFSET as usize..].copy_from_slice(ISO9660_MAGIC);

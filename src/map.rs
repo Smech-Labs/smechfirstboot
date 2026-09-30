@@ -1549,6 +1549,20 @@ mod tests {
     }
     use crate::testutil::Scratch;
 
+    /// The image's own account asking for its own uid is not a collision.
+    #[test]
+    fn a_seed_id_the_same_account_already_has_is_not_warned_about() {
+        let s = Scratch::new("own-id");
+        s.passwd("op:x:1000:1000::/home/op:/bin/sh\n");
+        let cfg = CloudConfig::parse("users:\n  - name: op\n    uid: 1000\n").expect("parse");
+        let m = map(&cfg, s.dir(), Target::Live);
+        assert!(
+            !m.warnings.iter().any(|w| w.contains("already in use")),
+            "{:?}",
+            m.warnings
+        );
+    }
+
     #[test]
     fn an_empty_document_maps_to_nothing() {
         let m = map_str("");

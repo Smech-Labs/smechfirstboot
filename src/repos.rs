@@ -395,6 +395,7 @@ mod tests {
         assert_eq!(escape_toml(r"a\b"), r"a\\b");
         assert_eq!(escape_toml("a\nb"), "a\\nb");
         assert_eq!(escape_toml("a\u{1}b"), "a\\u0001b");
+        assert_eq!(escape_toml("a b"), "a b");
 
         let r = Repo {
             url: Some("http://x/\"\nevil = true".into()),
@@ -546,6 +547,20 @@ mod tests {
                     ..configured_at("Seeded", true, "30-seeded.toml")
                 },
             ]
+        );
+    }
+
+    /// The line scan does not see tables, so the top-level name is the first.
+    #[test]
+    fn a_nested_name_does_not_rename_the_repo() {
+        let s = crate::testutil::Scratch::new("repos-nested");
+        s.write(
+            "etc/pkg/repos.d/10-base.toml",
+            b"name = \"Base\"\nurl = \"http://x\"\n[auth]\nname = \"user\"\n",
+        );
+        assert_eq!(
+            configured(s.dir()),
+            [configured_at("Base", true, "10-base.toml")]
         );
     }
 
