@@ -19,7 +19,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{BIN, Scratch, have, skip};
+use common::{BIN, Scratch, have, skip, tool};
 
 /// The iso9660 writer to use, whichever is installed.
 fn iso_tool() -> Option<&'static str> {
@@ -73,11 +73,11 @@ fn build_iso(tool: &str, src: &Path, label: &str, out: &Path) {
 /// mtools, which needs no privilege. Without mtools this returns false and the
 /// caller skips.
 fn build_vfat(src: &Path, label: &str, out: &Path) -> bool {
-    if !have("mcopy") {
+    let (Some(mkfs), true) = (tool("mkfs.vfat"), have("mcopy")) else {
         return false;
-    }
+    };
     // 1 MiB is comfortably above the minimum vfat size and far above any seed.
-    let o = Command::new("mkfs.vfat")
+    let o = Command::new(mkfs)
         .args(["-C", "-n", label])
         .arg(out)
         .arg("1024")

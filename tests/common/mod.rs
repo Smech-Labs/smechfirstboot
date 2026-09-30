@@ -5,7 +5,6 @@
 //! a use of it -- but one copy for both suites, not one per suite.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// A scratch directory that removes itself. No `tempfile`: the crate
 /// deliberately does not depend on it, and the suite should not either.
@@ -36,14 +35,23 @@ impl Drop for Scratch {
     }
 }
 
-/// Whether `tool` is installed, so a suite can skip rather than fail on a
-/// machine that lacks it.
-pub fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+/// Where `tool` is installed, so a suite can skip rather than fail on a
+/// machine that lacks it. Looked up rather than run: mkfs.fat has no
+/// `--version`, and a user's PATH need not carry the sbin directories.
+pub fn tool(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(["/usr/sbin", "/sbin"].map(PathBuf::from))
+        .map(|dir| dir.join(name))
+        .find(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+pub fn have(name: &str) -> bool {
+    tool(name).is_some()
 }
 
 /// Report a skipped test, or fail it when INSTANCE_SETUP_NO_SKIP is set: a

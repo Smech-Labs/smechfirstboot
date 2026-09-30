@@ -68,10 +68,7 @@ fn offline_without_a_root_is_refused() {
 
 #[test]
 fn the_live_install_seed_bakes_with_real_ownership() {
-    let visudo = ["/usr/sbin/visudo", "/usr/bin/visudo"]
-        .iter()
-        .any(|p| Path::new(p).exists());
-    if !visudo && !have("visudo") {
+    if !have("visudo") {
         skip("the seed's sudo line needs visudo to validate");
         return;
     }
