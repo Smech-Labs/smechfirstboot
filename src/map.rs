@@ -130,6 +130,17 @@ fn reserve_seeded(
 }
 
 pub fn map(cfg: &CloudConfig, root: &Path, target: Target) -> Mapped {
+    map_with(cfg, root, target, check_sudoers)
+}
+
+/// As [`map`], with the `visudo -c` step supplied: test-fuzz runs this
+/// millions of times and cannot spawn a process for each.
+pub fn map_with(
+    cfg: &CloudConfig,
+    root: &Path,
+    target: Target,
+    sudoers: fn(&str) -> SudoersCheck,
+) -> Mapped {
     let mut m = Mapped {
         warnings: cfg.warnings.clone(),
         target,
@@ -142,7 +153,7 @@ pub fn map(cfg: &CloudConfig, root: &Path, target: Target) -> Mapped {
     reserve_seeded_ids(cfg, &mut alloc, &mut m);
 
     let group_gids = map_groups(cfg, &mut alloc, &mut m);
-    map_users(cfg, &mut alloc, &group_gids, &mut m);
+    map_users(cfg, &mut alloc, &group_gids, sudoers, &mut m);
     map_hostname(cfg, &mut m);
     map_repos(cfg, root, &mut m);
     map_write_files(cfg, &mut m);
@@ -234,6 +245,7 @@ fn map_users(
     cfg: &CloudConfig,
     alloc: &mut Allocator,
     group_gids: &BTreeMap<&str, u32>,
+    sudoers: fn(&str) -> SudoersCheck,
     m: &mut Mapped,
 ) {
     // Top-level ssh_authorized_keys attach to the first user, which is what
@@ -290,7 +302,7 @@ fn map_users(
             value: userdb::user_record(user, uid, gid, extra),
         });
 
-        map_sudo(user, m);
+        map_sudo(user, sudoers, m);
     }
 }
 
@@ -300,7 +312,7 @@ fn map_users(
 /// of the user loop so that a rejected drop-in returns from this and not from
 /// the loop body -- anything a later milestone appends per user would
 /// otherwise be skipped for exactly the users whose sudoers visudo refused.
-fn map_sudo(user: &User, m: &mut Mapped) {
+fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
     if user.sudo.is_empty() {
         return;
     }
@@ -312,7 +324,7 @@ fn map_sudo(user: &User, m: &mut Mapped) {
         body.push_str(&format!("{} {}\n", user.name, line));
     }
 
-    match check_sudoers(&body) {
+    match sudoers(&body) {
         SudoersCheck::Valid => {}
         SudoersCheck::Unchecked(why) => {
             m.warn(format!("sudo: {}: not validated ({why})", user.name));
@@ -1548,6 +1560,31 @@ mod tests {
         assert!(op.contains("\"uid\": 1000"), "{op}");
     }
     use crate::testutil::Scratch;
+
+    #[test]
+    fn map_with_uses_the_sudoers_check_it_is_given() {
+        let cfg =
+            CloudConfig::parse("users:\n  - name: op\n    sudo: ALL=(ALL) ALL\n").expect("parse");
+        let refused = map_with(&cfg, Path::new("/nonexistent"), Target::Live, |_| {
+            SudoersCheck::Invalid("no".into())
+        });
+        assert!(
+            !refused
+                .outputs
+                .iter()
+                .any(|o| matches!(o, Output::Tmpfiles(l) if l.contains(SUDOERS_PREFIX)))
+        );
+        let valid = map_with(&cfg, Path::new("/nonexistent"), Target::Live, |_| {
+            SudoersCheck::Valid
+        });
+        assert!(
+            valid
+                .outputs
+                .iter()
+                .any(|o| matches!(o, Output::Tmpfiles(l) if l.contains(SUDOERS_PREFIX)))
+        );
+        assert!(valid.warnings.is_empty(), "{:?}", valid.warnings);
+    }
 
     /// The image's own account asking for its own uid is not a collision.
     #[test]
