@@ -1,47 +1,71 @@
 % CLOUD-CONFIG(5)
 % Auke Kok `<sofar@foo-projects.org>`
 
-# cloud-config
+# NAME
 
-Instance configuration format read by instance-setup(8).
+cloud-config - instance configuration format read by instance-setup(8)
 
-## DESCRIPTION
+# SYNOPSIS
 
-A cloud-config document is a YAML mapping, conventionally beginning with the
-line `#cloud-config`. It arrives as the `user_data` document on a config
-drive.
+`user-data` on a `cidata` seed, or `openstack/latest/user_data` on a
+`config-2` seed, conventionally beginning with:
 
-This page documents the keywords **instance-setup**(8) implements. It is
-derived from `micro-config-drive`'s `cloud-config.5`, with everything out of
-scope removed -- the surface here is deliberately a fraction of the roughly
-ninety modules cloud-init grew, and it is not meant to grow much.
+    #cloud-config
 
-An unrecognised keyword produces a warning and is skipped. A malformed value
-for a recognised keyword produces a warning and is skipped. Neither fails the
-boot: an operator's tooling emitting a key out of habit must not cost them the
-instance.
+# DESCRIPTION
 
-User-data beginning with `#!` is treated as a shell script rather than as
-cloud-config.
+A cloud-config document is how you tell a freshly booted image who it is: its
+hostname, who can log in, with which key, and which repositories it pulls
+packages from. It's a YAML mapping, conventionally starting with the line
+`#cloud-config`, and it arrives as the user-data document on a config drive.
+instance-setup(8) reads it on every boot.
 
-## KEYWORDS
+This page covers the keywords instance-setup(8) implements. It started from
+`micro-config-drive`'s `cloud-config.5`, with everything out of scope taken
+out. cloud-init grew around ninety modules. This is a small fraction of that,
+on purpose, and it's not meant to grow much.
 
-### users
+## What happens to a key it doesn't know?
 
-A list of user definitions. Each entry is a mapping:
+It's reported and skipped. So is a malformed value for a key it does know.
+Neither fails the boot. If your tooling emits a key out of habit, that must
+not cost you the instance. The warnings go to the journal and the console.
+
+A few things do refuse the whole document, because there's no sensible way to
+read the rest of it: a top level that isn't a mapping, user-data that isn't
+UTF-8, and YAML aliases (`&anchor` and `*alias`). Aliases are refused because a
+tiny document full of nested aliases expands to more memory than the machine
+has, and cloud-config has no use for them. Anything after the first YAML
+document in the file is ignored, with a warning. An empty document is fine and
+does nothing.
+
+User-data starting with `#!` is a script, not cloud-config. Scripts aren't
+implemented yet, so that's a warning and nothing else happens.
+
+## The seed is untrusted
+
+Keep this in mind while reading the rest of the page. Nothing authenticates a
+config drive: anyone who can attach a disk to the machine can write one, and
+instance-setup(8) runs as root. Most of the restrictions below exist because a
+name or a path from the seed ends up as a file name, a field in a config line,
+or an argument to a command.
+
+# USERS
+
+`users` is a list of accounts. Each entry is a mapping with these keys. A `-`
+and a `_` in a key are the same thing, so `lock_passwd` and `lock-passwd` both
+work. An unknown key refuses that account, with a warning, and the rest of the
+seed still lands.
 
 `name`
-:   Account name. Required; an entry without one is skipped. It must be 32
-    characters or fewer of `[A-Za-z0-9._-]` and may not begin with a dot or a
-    dash: the name becomes a credential filename and a path under
-    `/etc/sudoers.d/`, and the seed is unauthenticated. A name outside that set
-    is reported and the account is skipped; the rest of the seed still lands.
-    A `primary-group` or `groups` entry outside it is reported and dropped,
-    leaving the account itself intact: systemd rejects a record over such a
-    name, and one rejected record fails every other record in the same load.
+:   Account name. Required, and an entry without one is skipped. It must be 32
+    characters or fewer of `[A-Za-z0-9._-]`, and can't begin with a dot or a
+    dash. The name becomes a credential file name and a path under
+    `/etc/sudoers.d/`. A name outside that set is reported and the account is
+    skipped.
 
 `gecos`
-:   Real name, the `realName` field of the resulting user record.
+:   Real name. It becomes the `realName` field of the user record.
 
 `homedir`
 :   Home directory path.
@@ -51,280 +75,331 @@ A list of user definitions. Each entry is a mapping:
 
 `primary-group`
 :   Group name. When the document also defines that group under `groups`, the
-    account takes its gid; otherwise the account gets a private group at the
-    same number as its uid, which is what `useradd` does.
+    account gets its gid. See "Which group does an account get?" below.
 
 `groups`
 :   Supplementary groups, as a list or a comma-separated string.
 
 `uid`, `gid`
-:   Explicit numeric ids. Rarely needed: ids are otherwise allocated upward
-    from 1000 in the order accounts appear, skipping anything `/etc/passwd`
-    and `/etc/group` already use. That makes the assignment a function of the
-    seed plus the image, so the same seed produces the same uid on every boot
-    -- which matters, because `/home` outlives `/run` and ownership is by
-    number. An integer or a numeric string; anything else, or a value outside
-    0 to 4294967294, refuses the account rather than allocating another id.
+:   Explicit numeric ids, as an integer or a numeric string. Anything else, or
+    a value outside 0 to 4294967294, refuses the account, instead of quietly
+    allocating a different id. A uid the image already uses is honoured, with a
+    warning. Two accounts with one uid own each other's files.
 
 `passwd`
-:   A password *hash*, never a plaintext password.
+:   A password *hash*. Never a plaintext password.
 
 `lock-passwd`
-:   Boolean, default true. As in `system`, `yes`/`no`/`on`/`off` are read as
-    cloud-init reads them, and any other non-boolean refuses the account. A locked account has no usable password. An account
-    gets the supplied hash only when this is false.
+:   Boolean, default true. A locked account has no usable password. An account
+    only gets the hash from `passwd` when this is false.
 
 `ssh-authorized-keys`
-:   A list of public key lines, or one line. A single line is never split on
-    commas, which key options such as `no-pty,from="a,b"` use as syntax.
+:   A list of public key lines, or a single line. A single line is never split
+    on commas, because key options such as `no-pty,from="a,b"` use them as
+    syntax.
 
 `sudo`
-:   A list of sudoers lines, or one line, never split on commas: a sudoers
-    command list uses them. The account name is prepended
-    automatically, so `ALL=(ALL) NOPASSWD:ALL` becomes
-    `<name> ALL=(ALL) NOPASSWD:ALL`.
-
-    **There is no default.** An account gets no sudo access unless the seed
-    asks for it here. `micro-config-drive` granted `NOPASSWD:ALL` to its
-    default user; that is not carried over, because it is a deliberate
-    weakening of the "no local user can escalate" posture and should be
-    chosen rather than inherited.
-
-    The rendered drop-in is validated with `visudo -c` before it is written.
-    A body that fails validation is dropped, with the reason logged and the
-    account still created: losing the escalation is better than losing the
-    account, and a malformed sudoers file breaks `sudo` for everyone.
-
-    A grant is revoked when a later seed drops it: any
-    `/etc/sudoers.d/50-instance-setup-*` the current seed does not produce,
-    including one whose new body visudo refused, is removed on that boot. A
-    boot with no seed at all changes nothing.
+:   A list of sudoers lines, or a single line, never split on commas: a sudoers
+    command list uses them. The account name is put in front automatically, so
+    `ALL=(ALL) NOPASSWD:ALL` becomes `<name> ALL=(ALL) NOPASSWD:ALL`.
 
 `system`
-:   Boolean. Makes the account a system account.
+:   Boolean. Makes it a system account.
+
+Both booleans are read the way cloud-init reads them: `yes`, `no`, `on` and
+`off` count, in any case. Any other non-boolean refuses the account.
 
 The keys `no-create-home`, `no-user-group`, `no-log-init`, `inactive`,
-`expiredate`, `ssh-import-id` and `selinux-user` are accepted and ignored --
-they are valid cloud-config with no systemd user-record equivalent.
+`expiredate`, `ssh-import-id` and `selinux-user` are accepted and ignored.
+They're valid cloud-config, and a systemd user record has nothing to map them
+to. instance-setup(8) refuses them in `--offline` mode, where nothing is
+ignored.
 
-The literal entry `default` is reported and skipped: there is no baked default
-user here to refer to.
+The literal entry `default` is reported and skipped. There's no baked-in
+default user here for it to refer to.
 
-```yaml
-#cloud-config
-users:
-  - name: operator
-    gecos: Cloud Operator
-    groups: wheel
-    shell: /bin/bash
-    sudo: ALL=(ALL) NOPASSWD:ALL
-    ssh-authorized-keys:
-      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... operator@example
-```
+A `primary-group` or `groups` entry that isn't a usable name, by the same
+rules as `name`, is reported and dropped, and the account itself is kept.
+That's not fussiness: systemd rejects a record that names such a group, and one
+rejected record fails every other record in the same load.
 
-### groups
+    #cloud-config
+    users:
+      - name: operator
+        gecos: Cloud Operator
+        groups: wheel
+        shell: /bin/bash
+        sudo: ALL=(ALL) NOPASSWD:ALL
+        ssh-authorized-keys:
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... operator@example
 
-A list of group names, or of single-key mappings from a group name to its
-members. Group names and member names carry the same restriction as `name`
-under **users**, for the same reason, and one outside it is reported and
-skipped. Both spellings are accepted:
+## Where do the uids come from?
 
-```yaml
-groups:
-  - admins
-  - devs: [alice, bob]
-```
+Usually you don't give one, and they're allocated. An account the image already
+has keeps its own uid. Everything else is allocated upward from 1000, in the
+order the accounts appear, skipping every id that `/etc/passwd`, `/etc/group`
+or a record in `/etc/userdb` already uses.
 
-### ssh_authorized_keys
+That makes the uid a function of the seed plus the image, so the same seed gets
+the same uid on every boot. It has to: `/home` outlives `/run`, and files are
+owned by number.
 
-A list of public key lines, or one line, applied to the *first* account in
-`users`. With no
-accounts to attach them to they are reported rather than silently dropped.
+## Which group does an account get?
 
-### hostname, fqdn
+The first of these that applies:
 
-A string. Both spellings mean the same thing here; the first valid one wins.
-A valid name is at most 64 bytes of dot-separated labels of letters, digits
-and `-`, no label empty or starting or ending with `-`; anything else is
-reported and skipped, since PID 1 would refuse it in `/etc/hostname`.
+- the `gid` given in the seed;
+- the gid of its `primary-group`, if the seed defines that group;
+- a group under `groups` with the same name as the account;
+- a group the image already has with the same name as the account;
+- a new private group with the same number as its uid, which is what
+  `useradd` does.
 
-The hostname is written to `/etc/hostname` and also applied to the running
-system, because neither alone is right: the kernel and PID 1 read
-`/etc/hostname` long before this runs, so the file alone takes effect only on
-the next boot, and applying it live alone leaves nothing behind.
+## Why is there no default sudo?
 
-### repos
+Because it should be chosen, not inherited. An account gets no sudo access at
+all unless the seed asks for it. `micro-config-drive` gave its default user
+`NOPASSWD:ALL`. That's a deliberate weakening of the "no local user can
+escalate" posture, and it's not carried over.
 
-A list of `pkg` repositories to configure on the instance. Each entry becomes
-a drop-in under `/etc/pkg/repos.d/`, and a remote repository's trust anchor
-becomes a file beside it in `/etc/pkg/`. The drop-in format, its keys and its
-naming convention are **pkg-repos.d**(5); the keys below are that page's keys,
-with one deliberate difference noted under `tuf_root`.
+The drop-in is checked with `visudo -c` before it's written. One that fails is
+dropped, the reason is logged, and the account is still created. Losing the
+escalation is better than losing the account, and a broken sudoers file breaks
+`sudo` for everyone on the machine. If the image has no `visudo` at all, the
+drop-in is written unchecked, with a warning.
+
+## How do I take a grant back?
+
+Drop it from the seed. Any `/etc/sudoers.d/50-instance-setup-*` that the
+current seed doesn't produce is removed on that boot, including one whose new
+body visudo refused. A boot with no seed at all changes nothing.
+
+# GROUPS
+
+`groups` is a list of group names, or of single-key mappings from a group name
+to its members. Both spellings work, and can be mixed:
+
+    groups:
+      - admins
+      - devs: [alice, bob]
+
+Group names and member names follow the same rules as an account `name`, for
+the same reason. One outside them is reported and skipped.
+
+# SSH_AUTHORIZED_KEYS
+
+The top-level `ssh_authorized_keys` is a list of public key lines, or a single
+line. The keys go to the *first* account in `users`. With no accounts to attach
+them to, they're reported, not silently dropped.
+
+# HOSTNAME, FQDN
+
+`hostname` and `fqdn` are strings, and both spellings mean the same thing here.
+The first valid one wins.
+
+A valid name is at most 64 bytes of dot-separated labels made of letters,
+digits and `-`, with no label empty, and none starting or ending with `-`.
+Anything else is reported and skipped, since PID 1 would refuse it in
+`/etc/hostname` anyway.
+
+## Why both a file and a command?
+
+Because neither one alone is right. The hostname is written to `/etc/hostname`
+and also applied to the running system. The kernel and PID 1 read
+`/etc/hostname` long before this runs, so the file alone only takes effect on
+the next boot. Applying it live alone leaves nothing behind for the next boot.
+
+# REPOS
+
+`repos` is a list of `pkg` repositories to configure. Each entry becomes a
+drop-in under `/etc/pkg/repos.d/`, and a remote repository's trust anchor
+becomes a file next to it in `/etc/pkg/`. The drop-in format, its keys and its
+naming convention are in pkg-repos.d(5). The keys below are that page's keys,
+with one deliberate difference, in `tuf_root`.
 
 `name`
 :   Required. The repository name, as the chain and other drop-ins' `consumes`
     refer to it. Restricted here to letters, digits, `.`, `_` and `-`, and it
-    may not begin with a dot: the name becomes part of a filename, and the seed
-    is unauthenticated. A name outside that set is reported and the repository
-    is skipped.
+    can't begin with a dot, since it becomes part of a file name. A name
+    outside that set is reported and the repository is skipped. Two names in
+    one seed that differ only in case are refused too, because the file names
+    are lowercased and they'd land on the same file.
 
 `url`
-:   Base URL of a remote repository. Requires `tuf_root`. Mutually exclusive
-    with `path`.
+:   Base URL of a remote repository. Needs `tuf_root`. Can't be combined with
+    `path`.
 
 `path`
-:   Filesystem path to a local repository root. Mutually exclusive with `url`.
+:   Filesystem path to a local repository root. Can't be combined with `url`.
     No trust anchor is involved.
 
 `tuf_root`
 :   The TUF trust anchor's **content**, not its path. This is the one place
-    this page departs from **pkg-repos.d**(5), where `tuf_root` is a path: a
-    seed cannot name a file that does not exist on the target yet, so it
-    carries the bytes and **instance-setup**(8) writes them to
-    `/etc/pkg/<name>.root.json` and puts that path in the drop-in. Required
-    with `url`, and an error with `path`.
-
-    A config drive is an out-of-band channel with respect to the repository
-    URL, which is what an anchor requires -- see the TRUST ANCHORS section of
-    **pkg-repos.d**(5) for why an anchor fetched over the URL it authenticates
-    is worthless.
+    this page differs from pkg-repos.d(5), where `tuf_root` is a path. A seed
+    can't name a file that doesn't exist on the target yet, so it carries the
+    bytes, and instance-setup(8) writes them to
+    `/etc/pkg/<lowercased-name>.root.json` and puts that path in the drop-in.
+    Required with `url`, and an error with `path`.
 
 `priority`
-:   Integer chain priority, default 0. Higher sorts earlier. Also selects the
-    drop-in's filename, which is `/etc/pkg/repos.d/<priority>-<name>.toml`
-    with the priority zero-padded to two digits and the name lowercased. A
-    repository the target already configures under the same name at another
-    filename is refused while both are enabled: `pkg` would load two of it.
+:   Integer chain priority, default 0. Higher sorts earlier. It also picks the
+    drop-in's file name: `/etc/pkg/repos.d/<priority>-<name>.toml`, with the
+    priority zero-padded to two digits and the name lowercased. A repository
+    the target already configures under the same name, at another file name,
+    is refused while both are enabled, because `pkg` would load it twice.
 
 `enabled`
-:   Boolean, default true. A disabled repository keeps its URL, anchor,
-    priority and edges.
+:   `true` or `false`, default true. A disabled repository keeps its URL,
+    anchor, priority and edges.
 
 `consumes`
-:   A list of repository names this one sits on top of. Every name must be
-    an enabled repository, either elsewhere in the same document or already
-    present in `/etc/pkg/repos.d/` on the target -- an image bake writes
-    `Base`, and a seed adding `Common` above it is the ordinary case. A
-    repository whose provider is itself refused is refused too, and so is
-    every member of a `consumes` cycle.
+:   A list of repository names this one sits on top of. Every name has to be
+    an enabled repository, either elsewhere in the same document or already in
+    `/etc/pkg/repos.d/` on the target. An image bake writes `Base`, and a seed
+    adding `Common` on top of it is the ordinary case. A repository whose
+    provider is refused is refused too, and so is every member of a `consumes`
+    cycle.
 
-Unknown keys are an error, as they are in the drop-in format itself.
+An unknown key refuses that entry, just as it's an error in the drop-in format
+itself.
 
-```yaml
-repos:
-  - name: Base
-    url: http://repo.example:8082/Base
-    priority: 10
-    tuf_root: |
-      {"signed": { ... }, "signatures": [ ... ]}
-  - name: Common
-    url: http://repo.example:8082/Common
-    priority: 20
-    consumes: [Base]
-    tuf_root: |
-      {"signed": { ... }, "signatures": [ ... ]}
-```
+    repos:
+      - name: Base
+        url: http://repo.example:8082/Base
+        priority: 10
+        tuf_root: |
+          {"signed": { ... }, "signatures": [ ... ]}
+      - name: Common
+        url: http://repo.example:8082/Common
+        priority: 20
+        consumes: [Base]
+        tuf_root: |
+          {"signed": { ... }, "signatures": [ ... ]}
 
-A repository that would be refused by `pkg` is reported and skipped rather
-than written. This is not tidiness: every one of `pkg`'s drop-in errors -- a
-duplicate name, a dangling `consumes` edge, `url` without `tuf_root`, both or
-neither of `url` and `path`, an unknown key -- is a *load-time* error, and a
-load-time error is not scoped to the drop-in that causes it. It refuses every
-later `pkg` command, for every repository. Writing one through would cost the
-operator the repositories that were correct.
+## Why ship the anchor in the seed?
 
-A drop-in an earlier boot's seed wrote and the current one no longer produces
-is removed, as `sudo` grants are. Drop-ins not written by
-**instance-setup**(8) are never touched.
+Because the anchor has to arrive some other way than over the URL it
+authenticates. An anchor fetched from the repository it's supposed to vouch
+for is worthless. A config drive is out-of-band with respect to that URL, which
+is exactly what an anchor needs. The TRUST ANCHORS section of pkg-repos.d(5)
+goes into this.
 
-A trust anchor larger than 4095 bytes cannot be carried, and is reported. See
-the NOTES section of **instance-setup**(8).
+## Why skip a bad repository instead of writing it?
 
-### write_files
+Because one bad drop-in takes down all of them. A repository that `pkg` would
+refuse is reported and skipped, not written. Every one of `pkg`'s drop-in
+errors -- a duplicate name, a dangling `consumes` edge, `url` without
+`tuf_root`, both or neither of `url` and `path`, an unknown key -- is a
+*load-time* error. A load-time error isn't scoped to the drop-in that caused
+it: it refuses every later `pkg` command, for every repository. Writing one bad
+entry through would cost you the repositories that were fine.
 
-A list of files to place on the instance. For configuration that has no record
-type and no keyword of its own -- the case it was implemented for is pointing
-**gdm**(8) at an autologin account, since gdm reads exactly
-`/etc/gdm/custom.conf` and has no drop-in directory.
+A drop-in that an earlier boot's seed wrote, and the current one no longer
+produces, is removed, the same way `sudo` grants are. Drop-ins that
+instance-setup(8) didn't write are never touched.
 
-```
-#cloud-config
-write_files:
-  - path: /etc/gdm/custom.conf
-    permissions: "0644"
-    owner: root:root
-    content: |
-      [daemon]
-      AutomaticLoginEnable=True
-      AutomaticLogin=live-usb-user
-```
+A trust anchor over 4095 bytes can't be carried, and is reported. See NOTES in
+instance-setup(8).
 
-`path` is required and must be absolute. A relative path, or one containing a
-`..` component, is refused rather than resolved: this content comes from a
-seed, and a seed is not entitled to name a file outside the tree it was
-pointed at. A path containing whitespace or a control character is refused
-too, and that one is not cosmetic: the file is written through a `tmpfiles.d`
-line whose leading fields are whitespace-separated and have no escaping at
-all, so a space shifts every later field along by one and a newline ends the
-line and leaves the rest of the value standing as a directive of its own:
-any file, mode and owner the seed chose, created as root. For the same reason
-a path may not contain `%`, `\`, `"` or `'`: tmpfiles expands specifiers and
-decodes quotes and escapes in that field, so the file would land somewhere
-other than the path named.
+# WRITE_FILES
 
-`permissions` defaults to `0644` and must be a quoted string of three or four
-octal digits. An unquoted `0600` is refused: YAML 1.2 reads it as the decimal
-integer 600, and guessing what was meant could leave a secret world-readable.
-`owner` defaults to `root:root`; a bare name means that user and a group of
-the same name. Both halves must be account names in the sense **users**
-describes, for the reason the paragraph above gives: they are fields of the
-same line.
+`write_files` is a list of files to put on the instance. It's for
+configuration that has no record type and no keyword of its own. The case it
+was built for is pointing gdm(8) at an autologin account: gdm reads exactly
+`/etc/gdm/custom.conf`, and has no drop-in directory.
 
-Leading directories are created, so a path under a directory no package ships
-still works.
+    #cloud-config
+    write_files:
+      - path: /etc/gdm/custom.conf
+        permissions: "0644"
+        owner: root:root
+        content: |
+          [daemon]
+          AutomaticLoginEnable=True
+          AutomaticLogin=live-usb-user
 
-Files are written through `tmpfiles.extra`, so the 4095-byte limit in the
-NOTES section of **instance-setup**(8) applies to each file's contents. A file
-too large to carry is reported and skipped; the others are still written.
+`path`
+:   Required, and absolute. Leading directories are created, so a path under a
+    directory no package ships still works. See "Which paths are refused?"
+    below.
 
-`encoding`, `append` and `defer` are **refused**, not ignored. Each of them
-changes what ends up in the file, so honouring an entry while dropping the key
-would write something the seed did not ask for -- worse than writing nothing.
-An entry using one is reported and skipped.
+`content`
+:   The file's contents. Defaults to empty.
 
-An existing file is truncated and rewritten. The seed is the source of truth
-on every boot, so a stale file from a previous instance would otherwise
-survive forever.
+`permissions`
+:   Defaults to `0644`. It must be a *quoted* string of three or four octal
+    digits. An unquoted `0600` is refused: YAML 1.2 reads it as the decimal
+    number 600, and guessing what you meant could leave a secret
+    world-readable.
 
-### Recognised but not yet implemented
+`owner`
+:   Defaults to `root:root`. A bare name means that user, and a group of the
+    same name. Both halves have to be account names, by the rules in USERS,
+    because they become fields of the same line as the path.
+
+An existing file is truncated and rewritten. The seed is the source of truth on
+every boot, and a stale file from an earlier instance would otherwise live
+forever.
+
+Files are written through `tmpfiles.extra`, so the 4095-byte limit in NOTES in
+instance-setup(8) applies to each file's contents. A file too big to carry is
+reported and skipped, and the others are still written.
+
+## Why are encoding, append and defer refused?
+
+Because each of them changes what ends up in the file. Honouring the entry and
+dropping the key would write something the seed didn't ask for, and that's
+worse than writing nothing. An entry using one of them is reported and skipped.
+
+## Which paths are refused?
+
+A relative path, or one with a `..` component, is refused, not resolved. A
+seed isn't entitled to name a file outside the tree it was pointed at.
+
+A path with whitespace or a control character in it is refused too, and that's
+not cosmetic. The file is written through a `tmpfiles.d` line whose leading
+fields are separated by whitespace and have no escaping at all. A space shifts
+every later field along by one. A newline ends the line, and leaves the rest of
+the value standing as a directive of its own: any file, mode and owner the
+seed liked, created as root.
+
+For the same reason a path can't contain `%`, `\`, `"` or `'`. tmpfiles
+expands specifiers and decodes quotes and escapes in that field, so the file
+would land somewhere other than the path you named.
+
+# NOT YET IMPLEMENTED
 
 `envar`, `service`, `runcmd`, `fbootcmd`, `packages`, `package_upgrade` and
-`wait-for-network` are recognised and reported as not implemented. They are in
-scope and land in later releases; a seed using them is not rejected.
+`wait-for-network` are recognised, and reported as not implemented. They're in
+scope and will come in later releases. A seed that uses them isn't rejected.
 
-`service` deserves a note, because it looks like the obvious way to enable a
-unit from a seed and cannot be. Units are pulled in by the boot transaction
-for `default.target`, which systemd resolves at the *start* of the boot --
-long before this runs in the sysinit phase. A `.wants` symlink written here
-therefore takes effect on the *next* boot, not this one. That is the same
-constraint documented for `runcmd` in the sources, and it means unit
-enablement belongs in the image, not the seed.
+## Why can't service enable a unit?
 
-Note that `packages` is not yet implemented, so `repos` configures
-repositories without installing anything from them. That is still the useful
-half on an instance whose `pkg` has no repository in its chain, and the two
-are independent: repositories are configured in the sysinit phase, and package
-installation will run after the network is up.
+It looks like the obvious way to enable a unit from a seed, and it can't be.
+Units are pulled in by the boot transaction for `default.target`, which systemd
+works out at the *start* of the boot, long before this runs in the sysinit
+phase. A `.wants` symlink written here only takes effect on the *next* boot.
+The sources document the same constraint for `runcmd`. Enabling units belongs
+in the image, not the seed.
 
-## NOT SUPPORTED
+## So repos without packages?
 
-Deliberately absent, and not planned: Ansible, Chef, Puppet, apt, snap, disk
-partitioning, and the rest of cloud-init's module surface. Disk resizing is
-`systemd-repart` and `x-systemd.growfs`, declared in the image. A
-`network-config` document is currently ignored, with a warning, and refused
-by offline mode; it will be translated for addressing only. Anything beyond
-that is out of scope; there is no netplan translator here.
+For now, yes. `repos` configures repositories without installing anything from
+them. That's still the useful half on an instance whose `pkg` has no
+repository in its chain. The two are independent anyway: repositories are
+configured in the sysinit phase, and package installation will run after the
+network is up.
 
-## SEE ALSO
+# NOT SUPPORTED
 
-`instance-setup`(8)
+Left out on purpose, and not planned: Ansible, Chef, Puppet, apt, snap, disk
+partitioning, and the rest of cloud-init's module surface. Growing the disk is
+`systemd-repart` and `x-systemd.growfs`, declared in the image.
+
+A `network-config` document is ignored for now, with a warning, and refused by
+`--offline`. It will be translated, for addressing only. There will be no
+netplan translator here.
+
+# SEE ALSO
+
+instance-setup(8), pkg-repos.d(5)

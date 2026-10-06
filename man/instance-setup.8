@@ -1,43 +1,61 @@
 .TH "INSTANCE\-SETUP" 8
 
-.SH "instance\-setup"
+.SH "NAME"
 .PP
-Read instance configuration from a cloud config\-drive into systemd credentials\.
+instance\-setup \- read a cloud config\-drive into systemd credentials
 
-.SS "SYNOPSIS"
+.SH "SYNOPSIS"
 .PP
-\f[CR]instance\-setup\f[R] [\f[CR]\-\-root\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-no\-network\f[R]] [\f[CR]\-\-seed\-timeout\f[R] \f[I]N\f[R]]
+\f[CR]instance\-setup\f[R] [\f[CR]\-\-root\f[R] \f[I]DIR\f[R]] [\f[CR]\-\-openstack\-config\-drive\f[R] \f[I]PATH\f[R] |
+\f[CR]\-u\f[R] \f[I]FILE\f[R]] [\f[CR]\-\-no\-network\f[R]] [\f[CR]\-\-seed\-timeout\f[R] \f[I]N\f[R]]
 .PP
-\f[CR]instance\-setup \-\-dump\f[R] [\f[CR]\-\-openstack\-config\-drive\f[R] \f[I]PATH\f[R]]
+\f[CR]instance\-setup \-\-dump\f[R] [\f[CR]\-\-openstack\-config\-drive\f[R] \f[I]PATH\f[R] | \f[CR]\-u\f[R] \f[I]FILE\f[R]]
 .PP
 \f[CR]instance\-setup \-\-run\-commands\f[R] [\f[CR]\-\-root\f[R] \f[I]DIR\f[R]]
 .PP
 \f[CR]instance\-setup \-\-ordering\-probe\f[R] [\f[CR]\-\-root\f[R] \f[I]DIR\f[R]]
 .PP
-\f[CR]instance\-setup \-\-offline \-\-root\f[R] \f[I]DIR\f[R] \f[CR]\-u\f[R] \f[I]FILE\f[R]
+\f[CR]instance\-setup \-\-offline \-\-root\f[R] \f[I]DIR\f[R] (\f[CR]\-u\f[R] \f[I]FILE\f[R] |
+\f[CR]\-\-openstack\-config\-drive\f[R] \f[I]PATH\f[R])
 
-.SS "DESCRIPTION"
+.SH "DESCRIPTION"
 .PP
-\f[CR]instance\-setup\f[R] finds a cloud config\-drive, parses the cloud\-config document
-on it, and writes the result into the systemd credential store at
-\f[CR]/run/credstore/\f[R]\. It provisions nothing itself\.
+You boot the same image a hundred times, and every copy needs to be a little
+different: its own hostname, an account for whoever is going to log in, that
+person's SSH key\. The cloud, or your local libvirt tooling, hands that over on
+a small disk called a config\-drive\. Something in the image has to read it on
+first boot and act on it\.
 .PP
-Every action a cloud\-init implementation performs \-\- creating users, writing
-files, setting the hostname, running first\-boot commands \-\- is performed here
-by a systemd component that already ships in the image and already knows how
-to do it idempotently and in the right order\. \f[CR]instance\-setup\f[R] is the
-translator between a format clouds emit and a format systemd consumes:
-\f[B]seed in, credentials out, no side effects beyond the credential store\.\f[R]
-.PP
-Stock systemd units already carry the matching \f[CR]ImportCredential=\f[R] lines, so
-no unit in the image needs modifying to consume what this writes\.
-.PP
-It runs from \f[CR]instance\-setup\-pre\-network\.service\f[R], early in boot, ordered
-before every consumer of what it writes\. \f[CR]/run/credstore\f[R] is volatile, so it
-runs on every boot and re\-derives everything; consumers are idempotent and
-there is no stale\-stamp failure mode to manage\.
+\f[CR]instance\-setup\f[R] is that something\. It finds the config\-drive, parses the
+cloud\-config document on it, and writes the result into the systemd credential
+store at \f[CR]/run/credstore/\f[R]\. And then it's done\. It doesn't create a single user
+itself\.
 
-.SS "DATASOURCES"
+.SS "Why doesn't it just do the work?"
+.PP
+Because systemd already does\. Creating users, writing files, setting the
+hostname, running first\-boot commands: every one of those is a job a systemd
+component in the image already knows how to do, idempotently and in the right
+order\. cloud\-init grew around ninety modules doing that work itself\. This
+doesn't need to\.
+.PP
+So \f[CR]instance\-setup\f[R] is a translator between a format clouds emit and a format
+systemd consumes\. \f[B]Seed in, credentials out, no side effects beyond the
+credential store\.\f[R] Stock systemd units already carry the matching
+\f[CR]ImportCredential=\f[R] lines, so no unit in the image needs changing to pick up
+what this writes\.
+
+.SS "When does it run?"
+.PP
+On every boot\. It runs from \f[CR]instance\-setup\-pre\-network\.service\f[R], early, and
+ordered before everything that consumes what it writes\. \f[CR]/run/credstore\f[R] is a
+tmpfs, so each boot starts empty and everything is derived again from the seed\.
+The consumers are idempotent, so there's no "did I already run?" stamp to go
+stale\.
+
+.SH "DATASOURCES"
+
+.SS "Where does the seed come from?"
 .PP
 A seed is found by filesystem label, on iso9660 or vfat:
 .TP
@@ -49,28 +67,64 @@ OpenStack\. Documents at \f[CR]openstack/latest/meta_data\.json\f[R],
 NoCloud, which is what local libvirt tooling emits\. Documents at
 \f[CR]meta\-data\f[R], \f[CR]user\-data\f[R] and \f[CR]network\-config\f[R]\.
 .PP
-\f[CR]network\-config\f[R] and \f[CR]network_data\.json\f[R] are read but not yet applied: a
-seed carrying one is warned about and its user\-data still processed\.
+The label search ignores case\. A lowercase label often reaches the medium
+uppercased, because iso9660 volume identifiers are upper case by convention\.
 .PP
-The label search is case\-insensitive: a lowercase label often reaches the
-medium uppercased, because iso9660 volume identifiers are conventionally upper
-case\.
+\f[CR]network\-config\f[R] and \f[CR]network_data\.json\f[R] are read, but not applied yet\. A seed
+carrying one gets a warning, and its user\-data is still processed\.
 .PP
-The seed is mounted \f[CR]nodev,nosuid,noexec,ro\f[R] and unmounted as soon as the
-documents are in memory\. See \f[B]security\f[R](7) considerations in \f[CR]SECURITY\.md\f[R]\.
+Each document is capped at 4 MiB\. The seed is mounted
+\f[CR]nodev,nosuid,noexec,ro\f[R], and unmounted as soon as the documents are in memory\.
+Remember that the seed is unauthenticated: anyone who can attach a disk to the
+machine can write one\. \f[CR]SECURITY\.md\f[R] in the source tree has the full threat
+model\.
 
-.SS "OFFLINE MODE"
+.SH "KEYWORDS"
 .PP
-\f[CR]\-\-offline\f[R] bakes a seed into a root that is not booted \-\- an installer's
-target, mounted \-\- instead of provisioning the running system\. The credential
-store is a tmpfs on the installed system, so offline mode writes what the
-first boot would have persisted from it instead:
+These are the cloud\-config keywords it understands, and what actually carries
+out each one\. The input format is in cloud\-config(5)\.
+.TP
+\f[B]\f[CB]users\f[B]\f[R]
+\f[CR]systemd\-userdb\-load\-credentials\f[R], via \f[CR]userdb\.user\.<name>\f[R]\.
+.TP
+\f[B]\f[CB]groups\f[B]\f[R]
+The same, via \f[CR]userdb\.group\.<name>\f[R]\.
+.TP
+\f[B]\f[CB]ssh_authorized_keys\f[B]\f[R]
+The \f[CR]sshAuthorizedKeys\f[R] field inside the userdb record\.
+.TP
+\f[B]\f[CB]sudo\f[B] (per user)\f[R]
+A sudoers drop\-in via \f[CR]tmpfiles\.extra\f[R], checked with \f[CR]visudo \-c\f[R]\.
+.TP
+\f[B]\f[CB]hostname\f[B], \f[CB]fqdn\f[B]\f[R]
+\f[CR]/etc/hostname\f[R] via \f[CR]tmpfiles\.extra\f[R], plus a command that applies it on
+this boot\.
+.TP
+\f[B]\f[CB]repos\f[B]\f[R]
+\f[CR]pkg\f[R] drop\-ins under \f[CR]/etc/pkg/\f[R] via \f[CR]tmpfiles\.extra\f[R]\. See pkg\-repos\.d(5)\.
+.TP
+\f[B]\f[CB]write_files\f[B]\f[R]
+\f[CR]systemd\-tmpfiles\f[R], via \f[CR]tmpfiles\.extra\f[R]\.
+.PP
+An unknown keyword is a warning and a skip, never a failed boot\.
+
+.SH "OFFLINE MODE"
+
+.SS "Can I bake the seed in instead?"
+.PP
+Yes\. \f[CR]\-\-offline\f[R] provisions a root that isn't booted, like an installer's
+target, mounted somewhere, instead of the running system\. That's useful when
+you know the account and hostname at install time and don't want a seed disk
+hanging around afterwards\.
+.PP
+The credential store is a tmpfs on the installed system, so writing credentials
+there would be pointless\. Offline mode writes what the first boot would have
+left behind instead:
 .RS
 .IP \(bu 4
-userdb drop\-ins under \f[CR]/etc/userdb/\f[R], split the way
-\f[CR]userdbctl load\-credentials\f[R] splits them: \f[CR]<name>\.user\f[R] without the
-\f[CR]privileged\f[R] section, \f[CR]<name>\.user\-privileged\f[R] holding it, the
-\f[CR]<uid>\.user\f[R] symlinks, \f[CR]<name>\.group\f[R] for each group the seed creates, and a
+userdb drop\-ins under \f[CR]/etc/userdb/\f[R], split the way \f[CR]userdbctl load\-credentials\f[R] splits them: \f[CR]<name>\.user\f[R] without the \f[CR]privileged\f[R]
+section, \f[CR]<name>\.user\-privileged\f[R] holding it, the \f[CR]<uid>\.user\f[R] symlinks,
+\f[CR]<name>\.group\f[R] for each group the seed creates, and a
 \f[CR]<user>:<group>\.membership\f[R] record per supplementary group;
 .IP \(bu 4
 the home directory of each regular account, \f[CR]0700\f[R], owned by it, with
@@ -81,180 +135,184 @@ checked with \f[CR]visudo \-c\f[R];
 .IP \(bu 4
 \f[CR]/etc/hostname\f[R];
 .IP \(bu 4
+the \f[CR]repos\f[R] drop\-ins and trust anchors under \f[CR]/etc/pkg/\f[R];
+.IP \(bu 4
+every \f[CR]write_files\f[R] entry;
+.IP \(bu 4
 \f[CR]/etc/instance\-setup/baked\f[R], last\.
 .RE
 .PP
-uids and gids are allocated from the target alone \-\- its \f[CR]/etc/passwd\f[R],
-\f[CR]/etc/group\f[R] and \f[CR]/etc/userdb\f[R] \-\- upward from 1000\. An account the target
-already has in \f[CR]/etc/userdb\f[R] keeps its ids, so baking the same seed twice
-writes the same records\.
-.PP
-Offline mode never falls back to the host: it needs \f[CR]\-\-root\f[R] and an explicit
-seed (\f[CR]\-u\f[R] or \f[CR]\-\-openstack\-config\-drive\f[R]), never searches for a seed device,
-and never reads the host's accounts\. It refuses rather than skips\. A seed that
-carries anything it cannot bake \-\- a keyword not implemented, a command for
-the first boot such as \f[CR]runcmd\f[R], script user\-data, \f[CR]network\-config\f[R], a user
-key live mode ignores \-\- fails the run, and so does an account already in the
-target's \f[CR]/etc/passwd\f[R], a supplementary group the target does not define in
-\f[CR]/etc/group\f[R], \f[CR]/etc/userdb\f[R] or \f[CR]sysusers\.d\f[R], or an owner it cannot set without
-root\. All of that is checked before anything is written\.
+uids and gids are allocated from the target alone, from its \f[CR]/etc/passwd\f[R],
+\f[CR]/etc/group\f[R] and \f[CR]/etc/userdb\f[R], upward from 1000\. An account the target already
+has in \f[CR]/etc/userdb\f[R] keeps its ids, so baking the same seed twice writes the
+same records\.
 
-.SS "OPTIONS"
+.SS "Why is offline mode so strict?"
+.PP
+Because nobody is watching\. On a live boot, a warning lands in the journal and
+on the console\. A bake that quietly drops half the seed hands you an installed
+system that's subtly wrong, and you find out the first time you try to log in\.
+So offline mode refuses, it doesn't skip\.
+.PP
+It never falls back to the host\. It needs \f[CR]\-\-root\f[R] and an explicit seed (\f[CR]\-u\f[R]
+or \f[CR]\-\-openstack\-config\-drive\f[R]), it never searches for a seed device, and it
+never reads the host's accounts\.
+.PP
+Anything in the seed it can't bake fails the run: a keyword that isn't
+implemented, a command for the first boot such as \f[CR]runcmd\f[R], script user\-data,
+\f[CR]network\-config\f[R], a user key that live mode ignores, a sudoers drop\-in
+\f[CR]visudo\f[R] couldn't check\. So does an account that's already in the target's
+\f[CR]/etc/passwd\f[R], a group \f[CR]/etc/group\f[R] already gives a different gid, a
+supplementary group the target doesn't define in \f[CR]/etc/group\f[R], \f[CR]/etc/userdb\f[R]
+or \f[CR]sysusers\.d\f[R], a file owner the target doesn't know, or an owner it can't set
+without root\. All of that is checked before anything is written\. A refused
+bake leaves the root as it found it\.
+
+.SH "OPTIONS"
 .TP
 \f[B]\f[CB]\-\-offline\f[B]\f[R]
-Bake the seed into the root given by \f[CR]\-\-root\f[R]\. See \f[B]OFFLINE MODE\f[R]\.
+Bake the seed into the root given by \f[CR]\-\-root\f[R]\. See OFFLINE MODE\.
 .TP
 \f[B]\f[CB]\-\-dump\f[B]\f[R]
-Parse the seed and print what was found \-\- layout and document sizes,
-never contents\. Writes nothing\. Needs no privileges beyond reading the
-seed\.
+Parse the seed and print what was found: the layout and the size of each
+document, never their contents\. Writes nothing\. Needs no privileges beyond
+reading the seed\.
 .TP
 \f[B]\f[CB]\-\-openstack\-config\-drive\f[B] \f[BI]PATH\f[B]\f[R]
-Process this config drive rather than searching by label\. \f[I]PATH\f[R] may be a
-block device or an already\-unpacked directory\. The directory form needs
-no privileges and is how the composition layer reads a seed at image
-build time\. An image file is not mounted directly, since \f[B]mount\f[R](2)
-takes a block device; attach it first with
-\f[CR]losetup \-\-find \-\-show \-\-read\-only\f[R] \f[I]FILE\f[R] and pass the loop device\.
+Process this config drive instead of searching by label\. \f[I]PATH\f[R] can be a
+block device or an already\-unpacked directory\. The directory form needs no
+privileges, and it's how the composition layer reads a seed at image build
+time\. An image file isn't mounted directly, since mount(2) takes a block
+device\. Attach it first with \f[CR]losetup \-\-find \-\-show \-\-read\-only\f[R] \f[I]FILE\f[R]
+and pass the loop device\.
 .TP
 \f[B]\f[CB]\-u\f[B], \f[CB]\-\-user\-data\-file\f[B] \f[BI]FILE\f[B]\f[R]
 Read user\-data from \f[I]FILE\f[R] instead of from a seed device\.
 .TP
 \f[B]\f[CB]\-\-root\f[B] \f[BI]DIR\f[B]\f[R]
 Write under \f[I]DIR\f[R] instead of \f[CR]/\f[R]\. The sink takes its root as a parameter,
-so the whole mapping layer is exercisable unprivileged against a temporary
-tree\. With \f[CR]\-\-offline\f[R], the root to bake into; required there\.
+so the whole mapping layer can be exercised unprivileged against a
+temporary tree\. With \f[CR]\-\-offline\f[R], this is the root to bake into, and it's
+required\.
 .TP
 \f[B]\f[CB]\-\-no\-network\f[B]\f[R]
-Use local datasources only\. Accepted and currently a no\-op: every
-datasource there is today is local, so the restriction already holds\.
-\f[B]instance\-setup\-pre\-network\.service\f[R] passes it so that stays true if an
-HTTP metadata service is ever added, rather than the unit needing an edit
+Use local datasources only\. Accepted, and a no\-op today: every datasource
+there is today is local, so the restriction already holds\.
+\f[CR]instance\-setup\-pre\-network\.service\f[R] passes it anyway, so it stays true if
+an HTTP metadata service is ever added, without the unit needing an edit
 then\.
 .TP
 \f[B]\f[CB]\-\-seed\-timeout\f[B] \f[BI]N\f[B]\f[R]
-Seconds to wait for a seed device to appear, default 5\. This unit is
-ordered after \f[CR]local\-fs\.target\f[R], which is \f[I]not\f[R] ordered after udev
-finishes coldplug, so a seed on a slow\-to\-appear device can otherwise be
-missed\. \f[CR]0\f[R] disables the wait, which is right for an image that never
-carries a seed\. A root baked with \f[CR]\-\-offline\f[R] defaults to \f[CR]0\f[R]: it looks
-once, so a seed attached from the start is still used \-\- in a VM, or with
+Seconds to wait for a seed device to show up\. Default 5\.
+.IP
+Why wait at all? This unit is ordered after \f[CR]local\-fs\.target\f[R], which is
+\f[I]not\f[R] ordered after udev finishes coldplug\. A seed on a device that's slow
+to appear can otherwise be missed\. \f[CR]0\f[R] turns the wait off, which is right
+for an image that never carries a seed\.
+.IP
+A root baked with \f[CR]\-\-offline\f[R] defaults to \f[CR]0\f[R]\. It still looks once, so a
+seed attached from the start is still used, in a VM or with
 \f[CR]instance\-setup\.seed=search\f[R] on the kernel command line\. See KERNEL
 COMMAND LINE\.
 .TP
 \f[B]\f[CB]\-\-run\-commands\f[B]\f[R]
-Execute the commands a previous run derived from the seed\. Invoked by
-\f[CR]instance\-setup\-commands\.service\f[R]; not useful by hand\.
+Run the commands an earlier run derived from the seed\. Invoked by
+\f[CR]instance\-setup\-commands\.service\f[R], not useful by hand\.
 .TP
 \f[B]\f[CB]\-\-ordering\-probe\f[B]\f[R]
-Write one probe credential and exit, reading no seed\. Answers "is this
-unit early enough that a stock systemd consumer still sees what it
-writes", which is the question that recurs whenever the unit graph around
-it changes\.
+Write one probe credential and exit, without reading any seed\. It answers
+one question: is this unit early enough that a stock systemd consumer
+still sees what it writes? That question comes back every time the unit
+graph around it changes\. If the ordering is right,
+\f[CR]/run/instance\-setup\-ordering\-probe\f[R] exists once
+\f[CR]systemd\-tmpfiles\-setup\.service\f[R] has run\.
 .TP
 \f[B]\f[CB]\-V\f[B], \f[CB]\-\-version\f[B]\f[R]
-Print version and exit\.
+Print the version and exit\.
 .TP
 \f[B]\f[CB]\-h\f[B], \f[CB]\-\-help\f[B]\f[R]
 Show usage\.
 
-.SS "KEYWORDS"
-.PP
-The cloud\-config keywords understood, and what executes each\. See
-\f[B]cloud\-config\f[R](5) for the input format\.
+.SH "KERNEL COMMAND LINE"
 .TP
-\f[B]\f[CB]users\f[B]\f[R]
-\f[CR]systemd\-userdb\-load\-credentials\f[R], via \f[CR]userdb\.user\.<name>\f[R]
-.TP
-\f[B]\f[CB]groups\f[B]\f[R]
-same, via \f[CR]userdb\.group\.<name>\f[R]
-.TP
-\f[B]\f[CB]ssh_authorized_keys\f[B]\f[R]
-the \f[CR]sshAuthorizedKeys\f[R] field inside the userdb record
-.TP
-\f[B]\f[CB]sudo\f[B] (per user)\f[R]
-a sudoers drop\-in via \f[CR]tmpfiles\.extra\f[R], \f[CR]visudo \-c\f[R] checked
-.TP
-\f[B]\f[CB]hostname\f[B], \f[CB]fqdn\f[B]\f[R]
-\f[CR]/etc/hostname\f[R] via \f[CR]tmpfiles\.extra\f[R], plus a command to apply it now
-.TP
-\f[B]\f[CB]repos\f[B]\f[R]
-\f[CR]pkg\f[R] drop\-ins under \f[CR]/etc/pkg/\f[R] via \f[CR]tmpfiles\.extra\f[R]\. See \f[B]pkg\-repos\.d\f[R](5)
-.TP
-\f[B]\f[CB]write_files\f[B]\f[R]
-\f[CR]systemd\-tmpfiles\f[R], via \f[CR]tmpfiles\.extra\f[R]
-.PP
-An unknown keyword is a warning and a skip, never a failed boot\.
+\f[B]\f[CB]instance\-setup\.seed=search\f[B]\f[R]
+On a root baked with \f[CR]\-\-offline\f[R] that isn't running in a VM, search for a
+seed device by label anyway\. Without it, such a machine never looks, so a
+stick labelled \f[CR]cidata\f[R] or \f[CR]config\-2\f[R] left in at boot provisions nothing\.
+VMs, roots that were never baked, and an explicitly named seed aren't
+affected\.
 
-.SS "EXIT STATUS"
+.SH "EXIT STATUS"
 .PP
-Exits 0 when it provisioned, and also when it found no seed \-\- an instance
-booted without one is a normal thing\. It exits non\-zero on a malformed seed\.
+0 when it provisioned something\. Also 0 when it found no seed, or a seed with
+no user\-data: booting an instance without one is perfectly normal\. Script
+user\-data (starting with \f[CR]#!\f[R]) isn't implemented yet, and is a warning and a 0
+as well\. It exits non\-zero on a malformed seed, such as user\-data that isn't
+UTF\-8 or a document whose top level isn't a mapping, or when an explicitly
+named seed can't be read\.
 .PP
-A non\-zero exit never blocks the boot: \f[CR]sysinit\.target\f[R] only \f[CR]Wants\f[R] this
-unit, so the instance comes up regardless and the failure is in the journal
+A non\-zero exit never blocks the boot\. \f[CR]sysinit\.target\f[R] only \f[CR]Wants\f[R] this
+unit, so the instance comes up regardless, and the failure is in the journal
 and on the console\.
+.PP
+\f[CR]\-\-dump\f[R] exits 1 when there's no seed to dump\. \f[CR]\-\-run\-commands\f[R] exits 0 even
+when a command fails, and logs how many did\.
 .PP
 With \f[CR]\-\-offline\f[R] it exits 0 only when everything in the seed was baked, and
 non\-zero with the reason on standard error otherwise\.
 
-.SS "FILES"
+.SH "FILES"
 .TP
 \f[B]\f[CB]/run/credstore/\f[B]\f[R]
-Where credentials are written, mode \f[CR]0700\f[R], each file \f[CR]0400\f[R]\.
+Where credentials are written\. The directory is mode \f[CR]0700\f[R], each file
+\f[CR]0400\f[R]\.
 .TP
 \f[B]\f[CB]/run/instance\-setup/commands\.json\f[B]\f[R]
-Commands derived from the seed, as an array of argv arrays, executed by
-\f[CR]instance\-setup\-commands\.service\f[R]\. Never a shell script: the contents come
+Commands derived from the seed, as an array of argv arrays, run by
+\f[CR]instance\-setup\-commands\.service\f[R]\. Never a shell script: the contents came
 from an unauthenticated medium\.
 .TP
 \f[B]\f[CB]/etc/pkg/repos\.d/<priority>\-<name>\.toml\f[B], \f[CB]/etc/pkg/<name>\.root\.json\f[B]\f[R]
 Repository drop\-ins and trust anchors written from the seed's \f[CR]repos\f[R]
-keyword, through \f[CR]tmpfiles\.extra\f[R]\. Format: \f[B]pkg\-repos\.d\f[R](5)\.
+keyword, through \f[CR]tmpfiles\.extra\f[R]\. Format: pkg\-repos\.d(5)\.
 .TP
 \f[B]\f[CB]/etc/userdb/\f[B]\f[R]
 Where \f[CR]systemd\-userdb\-load\-credentials\f[R] persists the records it loads,
 and where \f[CR]\-\-offline\f[R] writes them\.
 .TP
 \f[B]\f[CB]/etc/instance\-setup/baked\f[B]\f[R]
-Written by \f[CR]\-\-offline\f[R]\. Its presence makes the seed wait default to \f[CR]0\f[R],
-and on bare metal turns the seed search off\.
+Written by \f[CR]\-\-offline\f[R]\. When it exists, the seed wait defaults to \f[CR]0\f[R], and
+on bare metal the seed search is off\.
 
-.SS "KERNEL COMMAND LINE"
-.TP
-\f[B]\f[CB]instance\-setup\.seed=search\f[B]\f[R]
-On a root baked with \f[CR]\-\-offline\f[R] and not running in a VM, search for a
-seed device by label anyway\. Without it such a machine never looks, so a
-stick labelled \f[CR]cidata\f[R] or \f[CR]config\-2\f[R] left in at boot provisions nothing\.
-VMs, roots that were never baked, and an explicitly named seed are
-unaffected\.
-
-.SS "SEE ALSO"
+.SH "NOTES"
 .PP
-\f[CR]cloud\-config\f[R](5), \f[CR]pkg\-repos\.d\f[R](5), \f[CR]systemd\.system\-credentials\f[R](7),
-\f[CR]systemd\-userdbd\f[R](8), \f[CR]systemd\-tmpfiles\f[R](8), \f[CR]userdbctl\f[R](1)
+This is the successor in scope, not in name, to \f[CR]micro\-config\-drive\f[R] (binary
+\f[CR]ucd\f[R]), which Intel archived on 2025\-08\-07\. It's a lot smaller than that was,
+because systemd now does every job that tool had to implement itself\.
 
-.SS "NOTES"
-.PP
-Successor in scope, not in name, to \f[CR]micro\-config\-drive\f[R] (binary \f[CR]ucd\f[R]),
-archived by Intel on 2025\-08\-07\. Materially smaller than its predecessor,
-because systemd now performs every action that tool had to implement itself\.
-
-.SB "The tmpfiles argument limit"
+.SS "The tmpfiles argument limit"
 .PP
 Every keyword that produces a \f[I]file\f[R] rather than a credential does it by
 writing a \f[CR]tmpfiles\.d\f[R] line into the \f[CR]tmpfiles\.extra\f[R] credential, with the
-file's whole content as that line's final argument\. \f[CR]systemd\-tmpfiles\f[R] runs
-that argument through specifier expansion using a \f[CR]PATH_MAX\f[R]\-sized buffer, so
-content over \f[B]4095 bytes\f[R], counted after escaping, cannot be carried\. This
-bounds \f[CR]sudo\f[R] drop\-ins, \f[CR]/etc/hostname\f[R] and \f[CR]repos\f[R] trust anchors alike\.
+file's whole content as that line's last argument\. \f[CR]systemd\-tmpfiles\f[R] runs that
+argument through specifier expansion in a \f[CR]PATH_MAX\f[R]\-sized buffer\. So content
+over \f[B]4095 bytes\f[R], counted after escaping, can't be carried\. That limit
+applies to \f[CR]sudo\f[R] drop\-ins, \f[CR]/etc/hostname\f[R], \f[CR]repos\f[R] trust anchors and
+\f[CR]write_files\f[R] alike\.
 .PP
-A TUF root with one key measures well under 1KB, so real anchors fit\. Content
-that does not is reported and the file is skipped, because the alternative is
-worse than a warning: \f[CR]systemd\-tmpfiles\f[R] drops an over\-long line, writes no
-file, and still exits 0\.
+A TUF root with one key is well under 1KB, so real anchors fit\. Content that
+doesn't fit is reported and the file is skipped\. That's better than the
+alternative: \f[CR]systemd\-tmpfiles\f[R] drops an over\-long line, writes no file, and
+still exits 0\.
+
+.SS "Why does my % turn into %%?"
 .PP
-For the same reason a literal \f[CR]%\f[R] in file content is escaped to \f[CR]%%\f[R] before it
-is written\. An unrecognised specifier is not a warning either \-\- the line is
-dropped silently\. Ordinary sudoers syntax such as \f[CR]%wheel\f[R] is the obvious way
-to hit this\.
+For the same reason\. A literal \f[CR]%\f[R] in file content is escaped to \f[CR]%%\f[R] before
+it's written, because an unknown specifier isn't a warning either, the line is
+just silently dropped\. Ordinary sudoers syntax such as \f[CR]%wheel\f[R] is the obvious
+way to hit this, and the file on disk still says \f[CR]%wheel\f[R]\.
+
+.SH "SEE ALSO"
+.PP
+cloud\-config(5), pkg\-repos\.d(5), systemd\.system\-credentials(7),
+systemd\-userdbd(8), systemd\-tmpfiles(8), userdbctl(1)

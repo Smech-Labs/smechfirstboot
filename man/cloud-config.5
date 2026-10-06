@@ -1,46 +1,74 @@
 .TH "CLOUD\-CONFIG" 5
 
-.SH "cloud\-config"
+.SH "NAME"
 .PP
-Instance configuration format read by instance\-setup(8)\.
+cloud\-config \- instance configuration format read by instance\-setup(8)
 
-.SS "DESCRIPTION"
+.SH "SYNOPSIS"
 .PP
-A cloud\-config document is a YAML mapping, conventionally beginning with the
-line \f[CR]#cloud\-config\f[R]\. It arrives as the \f[CR]user_data\f[R] document on a config
-drive\.
+\f[CR]user\-data\f[R] on a \f[CR]cidata\f[R] seed, or \f[CR]openstack/latest/user_data\f[R] on a
+\f[CR]config\-2\f[R] seed, conventionally beginning with:
+.RS
 .PP
-This page documents the keywords \f[B]instance\-setup\f[R](8) implements\. It is
-derived from \f[CR]micro\-config\-drive\f[R]'s \f[CR]cloud\-config\.5\f[R], with everything out of
-scope removed \-\- the surface here is deliberately a fraction of the roughly
-ninety modules cloud\-init grew, and it is not meant to grow much\.
-.PP
-An unrecognised keyword produces a warning and is skipped\. A malformed value
-for a recognised keyword produces a warning and is skipped\. Neither fails the
-boot: an operator's tooling emitting a key out of habit must not cost them the
-instance\.
-.PP
-User\-data beginning with \f[CR]#!\f[R] is treated as a shell script rather than as
-cloud\-config\.
+.nf
+#cloud\-config
+.fi
+.RE
 
-.SS "KEYWORDS"
-
-.SB "users"
+.SH "DESCRIPTION"
 .PP
-A list of user definitions\. Each entry is a mapping:
+A cloud\-config document is how you tell a freshly booted image who it is: its
+hostname, who can log in, with which key, and which repositories it pulls
+packages from\. It's a YAML mapping, conventionally starting with the line
+\f[CR]#cloud\-config\f[R], and it arrives as the user\-data document on a config drive\.
+instance\-setup(8) reads it on every boot\.
+.PP
+This page covers the keywords instance\-setup(8) implements\. It started from
+\f[CR]micro\-config\-drive\f[R]'s \f[CR]cloud\-config\.5\f[R], with everything out of scope taken
+out\. cloud\-init grew around ninety modules\. This is a small fraction of that,
+on purpose, and it's not meant to grow much\.
+
+.SS "What happens to a key it doesn't know?"
+.PP
+It's reported and skipped\. So is a malformed value for a key it does know\.
+Neither fails the boot\. If your tooling emits a key out of habit, that must
+not cost you the instance\. The warnings go to the journal and the console\.
+.PP
+A few things do refuse the whole document, because there's no sensible way to
+read the rest of it: a top level that isn't a mapping, user\-data that isn't
+UTF\-8, and YAML aliases (\f[CR]&anchor\f[R] and \f[CR]*alias\f[R])\. Aliases are refused because a
+tiny document full of nested aliases expands to more memory than the machine
+has, and cloud\-config has no use for them\. Anything after the first YAML
+document in the file is ignored, with a warning\. An empty document is fine and
+does nothing\.
+.PP
+User\-data starting with \f[CR]#!\f[R] is a script, not cloud\-config\. Scripts aren't
+implemented yet, so that's a warning and nothing else happens\.
+
+.SS "The seed is untrusted"
+.PP
+Keep this in mind while reading the rest of the page\. Nothing authenticates a
+config drive: anyone who can attach a disk to the machine can write one, and
+instance\-setup(8) runs as root\. Most of the restrictions below exist because a
+name or a path from the seed ends up as a file name, a field in a config line,
+or an argument to a command\.
+
+.SH "USERS"
+.PP
+\f[CR]users\f[R] is a list of accounts\. Each entry is a mapping with these keys\. A \f[CR]\-\f[R]
+and a \f[CR]_\f[R] in a key are the same thing, so \f[CR]lock_passwd\f[R] and \f[CR]lock\-passwd\f[R] both
+work\. An unknown key refuses that account, with a warning, and the rest of the
+seed still lands\.
 .TP
 \f[B]\f[CB]name\f[B]\f[R]
-Account name\. Required; an entry without one is skipped\. It must be 32
-characters or fewer of \f[CR][A\-Za\-z0\-9\._\-]\f[R] and may not begin with a dot or a
-dash: the name becomes a credential filename and a path under
-\f[CR]/etc/sudoers\.d/\f[R], and the seed is unauthenticated\. A name outside that set
-is reported and the account is skipped; the rest of the seed still lands\.
-A \f[CR]primary\-group\f[R] or \f[CR]groups\f[R] entry outside it is reported and dropped,
-leaving the account itself intact: systemd rejects a record over such a
-name, and one rejected record fails every other record in the same load\.
+Account name\. Required, and an entry without one is skipped\. It must be 32
+characters or fewer of \f[CR][A\-Za\-z0\-9\._\-]\f[R], and can't begin with a dot or a
+dash\. The name becomes a credential file name and a path under
+\f[CR]/etc/sudoers\.d/\f[R]\. A name outside that set is reported and the account is
+skipped\.
 .TP
 \f[B]\f[CB]gecos\f[B]\f[R]
-Real name, the \f[CR]realName\f[R] field of the resulting user record\.
+Real name\. It becomes the \f[CR]realName\f[R] field of the user record\.
 .TP
 \f[B]\f[CB]homedir\f[B]\f[R]
 Home directory path\.
@@ -50,64 +78,53 @@ Login shell\.
 .TP
 \f[B]\f[CB]primary\-group\f[B]\f[R]
 Group name\. When the document also defines that group under \f[CR]groups\f[R], the
-account takes its gid; otherwise the account gets a private group at the
-same number as its uid, which is what \f[CR]useradd\f[R] does\.
+account gets its gid\. See "Which group does an account get?" below\.
 .TP
 \f[B]\f[CB]groups\f[B]\f[R]
 Supplementary groups, as a list or a comma\-separated string\.
 .TP
 \f[B]\f[CB]uid\f[B], \f[CB]gid\f[B]\f[R]
-Explicit numeric ids\. Rarely needed: ids are otherwise allocated upward
-from 1000 in the order accounts appear, skipping anything \f[CR]/etc/passwd\f[R]
-and \f[CR]/etc/group\f[R] already use\. That makes the assignment a function of the
-seed plus the image, so the same seed produces the same uid on every boot
-\-\- which matters, because \f[CR]/home\f[R] outlives \f[CR]/run\f[R] and ownership is by
-number\. An integer or a numeric string; anything else, or a value outside
-0 to 4294967294, refuses the account rather than allocating another id\.
+Explicit numeric ids, as an integer or a numeric string\. Anything else, or
+a value outside 0 to 4294967294, refuses the account, instead of quietly
+allocating a different id\. A uid the image already uses is honoured, with a
+warning\. Two accounts with one uid own each other's files\.
 .TP
 \f[B]\f[CB]passwd\f[B]\f[R]
-A password \f[I]hash\f[R], never a plaintext password\.
+A password \f[I]hash\f[R]\. Never a plaintext password\.
 .TP
 \f[B]\f[CB]lock\-passwd\f[B]\f[R]
-Boolean, default true\. As in \f[CR]system\f[R], \f[CR]yes\f[R]/\f[CR]no\f[R]/\f[CR]on\f[R]/\f[CR]off\f[R] are read as
-cloud\-init reads them, and any other non\-boolean refuses the account\. A locked account has no usable password\. An account
-gets the supplied hash only when this is false\.
+Boolean, default true\. A locked account has no usable password\. An account
+only gets the hash from \f[CR]passwd\f[R] when this is false\.
 .TP
 \f[B]\f[CB]ssh\-authorized\-keys\f[B]\f[R]
-A list of public key lines, or one line\. A single line is never split on
-commas, which key options such as \f[CR]no\-pty,from="a,b"\f[R] use as syntax\.
+A list of public key lines, or a single line\. A single line is never split
+on commas, because key options such as \f[CR]no\-pty,from="a,b"\f[R] use them as
+syntax\.
 .TP
 \f[B]\f[CB]sudo\f[B]\f[R]
-A list of sudoers lines, or one line, never split on commas: a sudoers
-command list uses them\. The account name is prepended
-automatically, so \f[CR]ALL=(ALL) NOPASSWD:ALL\f[R] becomes
-\f[CR]<name> ALL=(ALL) NOPASSWD:ALL\f[R]\.
-.IP
-\f[B]There is no default\.\f[R] An account gets no sudo access unless the seed
-asks for it here\. \f[CR]micro\-config\-drive\f[R] granted \f[CR]NOPASSWD:ALL\f[R] to its
-default user; that is not carried over, because it is a deliberate
-weakening of the "no local user can escalate" posture and should be
-chosen rather than inherited\.
-.IP
-The rendered drop\-in is validated with \f[CR]visudo \-c\f[R] before it is written\.
-A body that fails validation is dropped, with the reason logged and the
-account still created: losing the escalation is better than losing the
-account, and a malformed sudoers file breaks \f[CR]sudo\f[R] for everyone\.
-.IP
-A grant is revoked when a later seed drops it: any
-\f[CR]/etc/sudoers\.d/50\-instance\-setup\-*\f[R] the current seed does not produce,
-including one whose new body visudo refused, is removed on that boot\. A
-boot with no seed at all changes nothing\.
+A list of sudoers lines, or a single line, never split on commas: a sudoers
+command list uses them\. The account name is put in front automatically, so
+\f[CR]ALL=(ALL) NOPASSWD:ALL\f[R] becomes \f[CR]<name> ALL=(ALL) NOPASSWD:ALL\f[R]\.
 .TP
 \f[B]\f[CB]system\f[B]\f[R]
-Boolean\. Makes the account a system account\.
+Boolean\. Makes it a system account\.
+.PP
+Both booleans are read the way cloud\-init reads them: \f[CR]yes\f[R], \f[CR]no\f[R], \f[CR]on\f[R] and
+\f[CR]off\f[R] count, in any case\. Any other non\-boolean refuses the account\.
 .PP
 The keys \f[CR]no\-create\-home\f[R], \f[CR]no\-user\-group\f[R], \f[CR]no\-log\-init\f[R], \f[CR]inactive\f[R],
-\f[CR]expiredate\f[R], \f[CR]ssh\-import\-id\f[R] and \f[CR]selinux\-user\f[R] are accepted and ignored \-\-
-they are valid cloud\-config with no systemd user\-record equivalent\.
+\f[CR]expiredate\f[R], \f[CR]ssh\-import\-id\f[R] and \f[CR]selinux\-user\f[R] are accepted and ignored\.
+They're valid cloud\-config, and a systemd user record has nothing to map them
+to\. instance\-setup(8) refuses them in \f[CR]\-\-offline\f[R] mode, where nothing is
+ignored\.
 .PP
-The literal entry \f[CR]default\f[R] is reported and skipped: there is no baked default
-user here to refer to\.
+The literal entry \f[CR]default\f[R] is reported and skipped\. There's no baked\-in
+default user here for it to refer to\.
+.PP
+A \f[CR]primary\-group\f[R] or \f[CR]groups\f[R] entry that isn't a usable name, by the same
+rules as \f[CR]name\f[R], is reported and dropped, and the account itself is kept\.
+That's not fussiness: systemd rejects a record that names such a group, and one
+rejected record fails every other record in the same load\.
 .RS
 .PP
 .nf
@@ -123,12 +140,57 @@ users:
 .fi
 .RE
 
-.SB "groups"
+.SS "Where do the uids come from?"
 .PP
-A list of group names, or of single\-key mappings from a group name to its
-members\. Group names and member names carry the same restriction as \f[CR]name\f[R]
-under \f[B]users\f[R], for the same reason, and one outside it is reported and
-skipped\. Both spellings are accepted:
+Usually you don't give one, and they're allocated\. An account the image already
+has keeps its own uid\. Everything else is allocated upward from 1000, in the
+order the accounts appear, skipping every id that \f[CR]/etc/passwd\f[R], \f[CR]/etc/group\f[R]
+or a record in \f[CR]/etc/userdb\f[R] already uses\.
+.PP
+That makes the uid a function of the seed plus the image, so the same seed gets
+the same uid on every boot\. It has to: \f[CR]/home\f[R] outlives \f[CR]/run\f[R], and files are
+owned by number\.
+
+.SS "Which group does an account get?"
+.PP
+The first of these that applies:
+.RS
+.IP \(bu 4
+the \f[CR]gid\f[R] given in the seed;
+.IP \(bu 4
+the gid of its \f[CR]primary\-group\f[R], if the seed defines that group;
+.IP \(bu 4
+a group under \f[CR]groups\f[R] with the same name as the account;
+.IP \(bu 4
+a group the image already has with the same name as the account;
+.IP \(bu 4
+a new private group with the same number as its uid, which is what
+\f[CR]useradd\f[R] does\.
+.RE
+
+.SS "Why is there no default sudo?"
+.PP
+Because it should be chosen, not inherited\. An account gets no sudo access at
+all unless the seed asks for it\. \f[CR]micro\-config\-drive\f[R] gave its default user
+\f[CR]NOPASSWD:ALL\f[R]\. That's a deliberate weakening of the "no local user can
+escalate" posture, and it's not carried over\.
+.PP
+The drop\-in is checked with \f[CR]visudo \-c\f[R] before it's written\. One that fails is
+dropped, the reason is logged, and the account is still created\. Losing the
+escalation is better than losing the account, and a broken sudoers file breaks
+\f[CR]sudo\f[R] for everyone on the machine\. If the image has no \f[CR]visudo\f[R] at all, the
+drop\-in is written unchecked, with a warning\.
+
+.SS "How do I take a grant back?"
+.PP
+Drop it from the seed\. Any \f[CR]/etc/sudoers\.d/50\-instance\-setup\-*\f[R] that the
+current seed doesn't produce is removed on that boot, including one whose new
+body visudo refused\. A boot with no seed at all changes nothing\.
+
+.SH "GROUPS"
+.PP
+\f[CR]groups\f[R] is a list of group names, or of single\-key mappings from a group name
+to its members\. Both spellings work, and can be mixed:
 .RS
 .PP
 .nf
@@ -137,81 +199,86 @@ groups:
   \- devs: [alice, bob]
 .fi
 .RE
+.PP
+Group names and member names follow the same rules as an account \f[CR]name\f[R], for
+the same reason\. One outside them is reported and skipped\.
 
-.SB "ssh_authorized_keys"
+.SH "SSH_AUTHORIZED_KEYS"
 .PP
-A list of public key lines, or one line, applied to the \f[I]first\f[R] account in
-\f[CR]users\f[R]\. With no
-accounts to attach them to they are reported rather than silently dropped\.
+The top\-level \f[CR]ssh_authorized_keys\f[R] is a list of public key lines, or a single
+line\. The keys go to the \f[I]first\f[R] account in \f[CR]users\f[R]\. With no accounts to attach
+them to, they're reported, not silently dropped\.
 
-.SB "hostname, fqdn"
+.SH "HOSTNAME, FQDN"
 .PP
-A string\. Both spellings mean the same thing here; the first valid one wins\.
-A valid name is at most 64 bytes of dot\-separated labels of letters, digits
-and \f[CR]\-\f[R], no label empty or starting or ending with \f[CR]\-\f[R]; anything else is
-reported and skipped, since PID 1 would refuse it in \f[CR]/etc/hostname\f[R]\.
+\f[CR]hostname\f[R] and \f[CR]fqdn\f[R] are strings, and both spellings mean the same thing here\.
+The first valid one wins\.
 .PP
-The hostname is written to \f[CR]/etc/hostname\f[R] and also applied to the running
-system, because neither alone is right: the kernel and PID 1 read
-\f[CR]/etc/hostname\f[R] long before this runs, so the file alone takes effect only on
-the next boot, and applying it live alone leaves nothing behind\.
+A valid name is at most 64 bytes of dot\-separated labels made of letters,
+digits and \f[CR]\-\f[R], with no label empty, and none starting or ending with \f[CR]\-\f[R]\.
+Anything else is reported and skipped, since PID 1 would refuse it in
+\f[CR]/etc/hostname\f[R] anyway\.
 
-.SB "repos"
+.SS "Why both a file and a command?"
 .PP
-A list of \f[CR]pkg\f[R] repositories to configure on the instance\. Each entry becomes
-a drop\-in under \f[CR]/etc/pkg/repos\.d/\f[R], and a remote repository's trust anchor
-becomes a file beside it in \f[CR]/etc/pkg/\f[R]\. The drop\-in format, its keys and its
-naming convention are \f[B]pkg\-repos\.d\f[R](5); the keys below are that page's keys,
-with one deliberate difference noted under \f[CR]tuf_root\f[R]\.
+Because neither one alone is right\. The hostname is written to \f[CR]/etc/hostname\f[R]
+and also applied to the running system\. The kernel and PID 1 read
+\f[CR]/etc/hostname\f[R] long before this runs, so the file alone only takes effect on
+the next boot\. Applying it live alone leaves nothing behind for the next boot\.
+
+.SH "REPOS"
+.PP
+\f[CR]repos\f[R] is a list of \f[CR]pkg\f[R] repositories to configure\. Each entry becomes a
+drop\-in under \f[CR]/etc/pkg/repos\.d/\f[R], and a remote repository's trust anchor
+becomes a file next to it in \f[CR]/etc/pkg/\f[R]\. The drop\-in format, its keys and its
+naming convention are in pkg\-repos\.d(5)\. The keys below are that page's keys,
+with one deliberate difference, in \f[CR]tuf_root\f[R]\.
 .TP
 \f[B]\f[CB]name\f[B]\f[R]
 Required\. The repository name, as the chain and other drop\-ins' \f[CR]consumes\f[R]
 refer to it\. Restricted here to letters, digits, \f[CR]\.\f[R], \f[CR]_\f[R] and \f[CR]\-\f[R], and it
-may not begin with a dot: the name becomes part of a filename, and the seed
-is unauthenticated\. A name outside that set is reported and the repository
-is skipped\.
+can't begin with a dot, since it becomes part of a file name\. A name
+outside that set is reported and the repository is skipped\. Two names in
+one seed that differ only in case are refused too, because the file names
+are lowercased and they'd land on the same file\.
 .TP
 \f[B]\f[CB]url\f[B]\f[R]
-Base URL of a remote repository\. Requires \f[CR]tuf_root\f[R]\. Mutually exclusive
-with \f[CR]path\f[R]\.
+Base URL of a remote repository\. Needs \f[CR]tuf_root\f[R]\. Can't be combined with
+\f[CR]path\f[R]\.
 .TP
 \f[B]\f[CB]path\f[B]\f[R]
-Filesystem path to a local repository root\. Mutually exclusive with \f[CR]url\f[R]\.
+Filesystem path to a local repository root\. Can't be combined with \f[CR]url\f[R]\.
 No trust anchor is involved\.
 .TP
 \f[B]\f[CB]tuf_root\f[B]\f[R]
 The TUF trust anchor's \f[B]content\f[R], not its path\. This is the one place
-this page departs from \f[B]pkg\-repos\.d\f[R](5), where \f[CR]tuf_root\f[R] is a path: a
-seed cannot name a file that does not exist on the target yet, so it
-carries the bytes and \f[B]instance\-setup\f[R](8) writes them to
-\f[CR]/etc/pkg/<name>\.root\.json\f[R] and puts that path in the drop\-in\. Required
-with \f[CR]url\f[R], and an error with \f[CR]path\f[R]\.
-.IP
-A config drive is an out\-of\-band channel with respect to the repository
-URL, which is what an anchor requires \-\- see the TRUST ANCHORS section of
-\f[B]pkg\-repos\.d\f[R](5) for why an anchor fetched over the URL it authenticates
-is worthless\.
+this page differs from pkg\-repos\.d(5), where \f[CR]tuf_root\f[R] is a path\. A seed
+can't name a file that doesn't exist on the target yet, so it carries the
+bytes, and instance\-setup(8) writes them to
+\f[CR]/etc/pkg/<lowercased\-name>\.root\.json\f[R] and puts that path in the drop\-in\.
+Required with \f[CR]url\f[R], and an error with \f[CR]path\f[R]\.
 .TP
 \f[B]\f[CB]priority\f[B]\f[R]
-Integer chain priority, default 0\. Higher sorts earlier\. Also selects the
-drop\-in's filename, which is \f[CR]/etc/pkg/repos\.d/<priority>\-<name>\.toml\f[R]
-with the priority zero\-padded to two digits and the name lowercased\. A
-repository the target already configures under the same name at another
-filename is refused while both are enabled: \f[CR]pkg\f[R] would load two of it\.
+Integer chain priority, default 0\. Higher sorts earlier\. It also picks the
+drop\-in's file name: \f[CR]/etc/pkg/repos\.d/<priority>\-<name>\.toml\f[R], with the
+priority zero\-padded to two digits and the name lowercased\. A repository
+the target already configures under the same name, at another file name,
+is refused while both are enabled, because \f[CR]pkg\f[R] would load it twice\.
 .TP
 \f[B]\f[CB]enabled\f[B]\f[R]
-Boolean, default true\. A disabled repository keeps its URL, anchor,
-priority and edges\.
+\f[CR]true\f[R] or \f[CR]false\f[R], default true\. A disabled repository keeps its URL,
+anchor, priority and edges\.
 .TP
 \f[B]\f[CB]consumes\f[B]\f[R]
-A list of repository names this one sits on top of\. Every name must be
-an enabled repository, either elsewhere in the same document or already
-present in \f[CR]/etc/pkg/repos\.d/\f[R] on the target \-\- an image bake writes
-\f[CR]Base\f[R], and a seed adding \f[CR]Common\f[R] above it is the ordinary case\. A
-repository whose provider is itself refused is refused too, and so is
-every member of a \f[CR]consumes\f[R] cycle\.
+A list of repository names this one sits on top of\. Every name has to be
+an enabled repository, either elsewhere in the same document or already in
+\f[CR]/etc/pkg/repos\.d/\f[R] on the target\. An image bake writes \f[CR]Base\f[R], and a seed
+adding \f[CR]Common\f[R] on top of it is the ordinary case\. A repository whose
+provider is refused is refused too, and so is every member of a \f[CR]consumes\f[R]
+cycle\.
 .PP
-Unknown keys are an error, as they are in the drop\-in format itself\.
+An unknown key refuses that entry, just as it's an error in the drop\-in format
+itself\.
 .RS
 .PP
 .nf
@@ -229,28 +296,38 @@ repos:
       {"signed": { \.\.\. }, "signatures": [ \.\.\. ]}
 .fi
 .RE
-.PP
-A repository that would be refused by \f[CR]pkg\f[R] is reported and skipped rather
-than written\. This is not tidiness: every one of \f[CR]pkg\f[R]'s drop\-in errors \-\- a
-duplicate name, a dangling \f[CR]consumes\f[R] edge, \f[CR]url\f[R] without \f[CR]tuf_root\f[R], both or
-neither of \f[CR]url\f[R] and \f[CR]path\f[R], an unknown key \-\- is a \f[I]load\-time\f[R] error, and a
-load\-time error is not scoped to the drop\-in that causes it\. It refuses every
-later \f[CR]pkg\f[R] command, for every repository\. Writing one through would cost the
-operator the repositories that were correct\.
-.PP
-A drop\-in an earlier boot's seed wrote and the current one no longer produces
-is removed, as \f[CR]sudo\f[R] grants are\. Drop\-ins not written by
-\f[B]instance\-setup\f[R](8) are never touched\.
-.PP
-A trust anchor larger than 4095 bytes cannot be carried, and is reported\. See
-the NOTES section of \f[B]instance\-setup\f[R](8)\.
 
-.SB "write_files"
+.SS "Why ship the anchor in the seed?"
 .PP
-A list of files to place on the instance\. For configuration that has no record
-type and no keyword of its own \-\- the case it was implemented for is pointing
-\f[B]gdm\f[R](8) at an autologin account, since gdm reads exactly
-\f[CR]/etc/gdm/custom\.conf\f[R] and has no drop\-in directory\.
+Because the anchor has to arrive some other way than over the URL it
+authenticates\. An anchor fetched from the repository it's supposed to vouch
+for is worthless\. A config drive is out\-of\-band with respect to that URL, which
+is exactly what an anchor needs\. The TRUST ANCHORS section of pkg\-repos\.d(5)
+goes into this\.
+
+.SS "Why skip a bad repository instead of writing it?"
+.PP
+Because one bad drop\-in takes down all of them\. A repository that \f[CR]pkg\f[R] would
+refuse is reported and skipped, not written\. Every one of \f[CR]pkg\f[R]'s drop\-in
+errors \-\- a duplicate name, a dangling \f[CR]consumes\f[R] edge, \f[CR]url\f[R] without
+\f[CR]tuf_root\f[R], both or neither of \f[CR]url\f[R] and \f[CR]path\f[R], an unknown key \-\- is a
+\f[I]load\-time\f[R] error\. A load\-time error isn't scoped to the drop\-in that caused
+it: it refuses every later \f[CR]pkg\f[R] command, for every repository\. Writing one bad
+entry through would cost you the repositories that were fine\.
+.PP
+A drop\-in that an earlier boot's seed wrote, and the current one no longer
+produces, is removed, the same way \f[CR]sudo\f[R] grants are\. Drop\-ins that
+instance\-setup(8) didn't write are never touched\.
+.PP
+A trust anchor over 4095 bytes can't be carried, and is reported\. See NOTES in
+instance\-setup(8)\.
+
+.SH "WRITE_FILES"
+.PP
+\f[CR]write_files\f[R] is a list of files to put on the instance\. It's for
+configuration that has no record type and no keyword of its own\. The case it
+was built for is pointing gdm(8) at an autologin account: gdm reads exactly
+\f[CR]/etc/gdm/custom\.conf\f[R], and has no drop\-in directory\.
 .RS
 .PP
 .nf
@@ -265,73 +342,89 @@ write_files:
       AutomaticLogin=live\-usb\-user
 .fi
 .RE
+.TP
+\f[B]\f[CB]path\f[B]\f[R]
+Required, and absolute\. Leading directories are created, so a path under a
+directory no package ships still works\. See "Which paths are refused?"
+below\.
+.TP
+\f[B]\f[CB]content\f[B]\f[R]
+The file's contents\. Defaults to empty\.
+.TP
+\f[B]\f[CB]permissions\f[B]\f[R]
+Defaults to \f[CR]0644\f[R]\. It must be a \f[I]quoted\f[R] string of three or four octal
+digits\. An unquoted \f[CR]0600\f[R] is refused: YAML 1\.2 reads it as the decimal
+number 600, and guessing what you meant could leave a secret
+world\-readable\.
+.TP
+\f[B]\f[CB]owner\f[B]\f[R]
+Defaults to \f[CR]root:root\f[R]\. A bare name means that user, and a group of the
+same name\. Both halves have to be account names, by the rules in USERS,
+because they become fields of the same line as the path\.
 .PP
-\f[CR]path\f[R] is required and must be absolute\. A relative path, or one containing a
-\f[CR]\.\.\f[R] component, is refused rather than resolved: this content comes from a
-seed, and a seed is not entitled to name a file outside the tree it was
-pointed at\. A path containing whitespace or a control character is refused
-too, and that one is not cosmetic: the file is written through a \f[CR]tmpfiles\.d\f[R]
-line whose leading fields are whitespace\-separated and have no escaping at
-all, so a space shifts every later field along by one and a newline ends the
-line and leaves the rest of the value standing as a directive of its own:
-any file, mode and owner the seed chose, created as root\. For the same reason
-a path may not contain \f[CR]%\f[R], \f[CR]\e\f[R], \f[CR]"\f[R] or \f[CR]\(aq\f[R]: tmpfiles expands specifiers and
-decodes quotes and escapes in that field, so the file would land somewhere
-other than the path named\.
+An existing file is truncated and rewritten\. The seed is the source of truth on
+every boot, and a stale file from an earlier instance would otherwise live
+forever\.
 .PP
-\f[CR]permissions\f[R] defaults to \f[CR]0644\f[R] and must be a quoted string of three or four
-octal digits\. An unquoted \f[CR]0600\f[R] is refused: YAML 1\.2 reads it as the decimal
-integer 600, and guessing what was meant could leave a secret world\-readable\.
-\f[CR]owner\f[R] defaults to \f[CR]root:root\f[R]; a bare name means that user and a group of
-the same name\. Both halves must be account names in the sense \f[B]users\f[R]
-describes, for the reason the paragraph above gives: they are fields of the
-same line\.
-.PP
-Leading directories are created, so a path under a directory no package ships
-still works\.
-.PP
-Files are written through \f[CR]tmpfiles\.extra\f[R], so the 4095\-byte limit in the
-NOTES section of \f[B]instance\-setup\f[R](8) applies to each file's contents\. A file
-too large to carry is reported and skipped; the others are still written\.
-.PP
-\f[CR]encoding\f[R], \f[CR]append\f[R] and \f[CR]defer\f[R] are \f[B]refused\f[R], not ignored\. Each of them
-changes what ends up in the file, so honouring an entry while dropping the key
-would write something the seed did not ask for \-\- worse than writing nothing\.
-An entry using one is reported and skipped\.
-.PP
-An existing file is truncated and rewritten\. The seed is the source of truth
-on every boot, so a stale file from a previous instance would otherwise
-survive forever\.
+Files are written through \f[CR]tmpfiles\.extra\f[R], so the 4095\-byte limit in NOTES in
+instance\-setup(8) applies to each file's contents\. A file too big to carry is
+reported and skipped, and the others are still written\.
 
-.SB "Recognised but not yet implemented"
+.SS "Why are encoding, append and defer refused?"
+.PP
+Because each of them changes what ends up in the file\. Honouring the entry and
+dropping the key would write something the seed didn't ask for, and that's
+worse than writing nothing\. An entry using one of them is reported and skipped\.
+
+.SS "Which paths are refused?"
+.PP
+A relative path, or one with a \f[CR]\.\.\f[R] component, is refused, not resolved\. A
+seed isn't entitled to name a file outside the tree it was pointed at\.
+.PP
+A path with whitespace or a control character in it is refused too, and that's
+not cosmetic\. The file is written through a \f[CR]tmpfiles\.d\f[R] line whose leading
+fields are separated by whitespace and have no escaping at all\. A space shifts
+every later field along by one\. A newline ends the line, and leaves the rest of
+the value standing as a directive of its own: any file, mode and owner the
+seed liked, created as root\.
+.PP
+For the same reason a path can't contain \f[CR]%\f[R], \f[CR]\e\f[R], \f[CR]"\f[R] or \f[CR]\(aq\f[R]\. tmpfiles
+expands specifiers and decodes quotes and escapes in that field, so the file
+would land somewhere other than the path you named\.
+
+.SH "NOT YET IMPLEMENTED"
 .PP
 \f[CR]envar\f[R], \f[CR]service\f[R], \f[CR]runcmd\f[R], \f[CR]fbootcmd\f[R], \f[CR]packages\f[R], \f[CR]package_upgrade\f[R] and
-\f[CR]wait\-for\-network\f[R] are recognised and reported as not implemented\. They are in
-scope and land in later releases; a seed using them is not rejected\.
-.PP
-\f[CR]service\f[R] deserves a note, because it looks like the obvious way to enable a
-unit from a seed and cannot be\. Units are pulled in by the boot transaction
-for \f[CR]default\.target\f[R], which systemd resolves at the \f[I]start\f[R] of the boot \-\-
-long before this runs in the sysinit phase\. A \f[CR]\.wants\f[R] symlink written here
-therefore takes effect on the \f[I]next\f[R] boot, not this one\. That is the same
-constraint documented for \f[CR]runcmd\f[R] in the sources, and it means unit
-enablement belongs in the image, not the seed\.
-.PP
-Note that \f[CR]packages\f[R] is not yet implemented, so \f[CR]repos\f[R] configures
-repositories without installing anything from them\. That is still the useful
-half on an instance whose \f[CR]pkg\f[R] has no repository in its chain, and the two
-are independent: repositories are configured in the sysinit phase, and package
-installation will run after the network is up\.
+\f[CR]wait\-for\-network\f[R] are recognised, and reported as not implemented\. They're in
+scope and will come in later releases\. A seed that uses them isn't rejected\.
 
-.SS "NOT SUPPORTED"
+.SS "Why can't service enable a unit?"
 .PP
-Deliberately absent, and not planned: Ansible, Chef, Puppet, apt, snap, disk
-partitioning, and the rest of cloud\-init's module surface\. Disk resizing is
-\f[CR]systemd\-repart\f[R] and \f[CR]x\-systemd\.growfs\f[R], declared in the image\. A
-\f[CR]network\-config\f[R] document is currently ignored, with a warning, and refused
-by offline mode; it will be translated for addressing only\. Anything beyond
-that is out of scope; there is no netplan translator here\.
+It looks like the obvious way to enable a unit from a seed, and it can't be\.
+Units are pulled in by the boot transaction for \f[CR]default\.target\f[R], which systemd
+works out at the \f[I]start\f[R] of the boot, long before this runs in the sysinit
+phase\. A \f[CR]\.wants\f[R] symlink written here only takes effect on the \f[I]next\f[R] boot\.
+The sources document the same constraint for \f[CR]runcmd\f[R]\. Enabling units belongs
+in the image, not the seed\.
 
-.SS "SEE ALSO"
+.SS "So repos without packages?"
 .PP
-\f[CR]instance\-setup\f[R](8)
+For now, yes\. \f[CR]repos\f[R] configures repositories without installing anything from
+them\. That's still the useful half on an instance whose \f[CR]pkg\f[R] has no
+repository in its chain\. The two are independent anyway: repositories are
+configured in the sysinit phase, and package installation will run after the
+network is up\.
+
+.SH "NOT SUPPORTED"
+.PP
+Left out on purpose, and not planned: Ansible, Chef, Puppet, apt, snap, disk
+partitioning, and the rest of cloud\-init's module surface\. Growing the disk is
+\f[CR]systemd\-repart\f[R] and \f[CR]x\-systemd\.growfs\f[R], declared in the image\.
+.PP
+A \f[CR]network\-config\f[R] document is ignored for now, with a warning, and refused by
+\f[CR]\-\-offline\f[R]\. It will be translated, for addressing only\. There will be no
+netplan translator here\.
+
+.SH "SEE ALSO"
+.PP
+instance\-setup(8), pkg\-repos\.d(5)
