@@ -16,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::atomic;
+use crate::fsutil;
 use crate::ids;
 use crate::map::Output;
 
@@ -368,8 +369,8 @@ impl<'a> Baker<'a> {
                 if let Some(parent) = home.parent() {
                     mkdir_p(parent)?;
                 }
-                std::fs::create_dir(home).map_err(atomic::at(home))?;
-                atomic::set_mode(home, 0o700)?;
+                std::fs::create_dir(home).map_err(fsutil::at(home))?;
+                fsutil::set_mode(home, 0o700)?;
                 self.own(home, *uid, *gid)?;
                 self.copy_skel(skel, home, *uid, *gid)?;
                 written.push(home.clone());
@@ -384,23 +385,23 @@ impl<'a> Baker<'a> {
         let entries = match std::fs::read_dir(from) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(atomic::at(from)(e)),
+            Err(e) => return Err(fsutil::at(from)(e)),
         };
         for entry in entries {
-            let entry = entry.map_err(atomic::at(from))?;
+            let entry = entry.map_err(fsutil::at(from))?;
             let src = entry.path();
             let dst = to.join(entry.file_name());
-            let meta = std::fs::symlink_metadata(&src).map_err(atomic::at(&src))?;
+            let meta = std::fs::symlink_metadata(&src).map_err(fsutil::at(&src))?;
             let ft = meta.file_type();
             if ft.is_symlink() {
-                let target = std::fs::read_link(&src).map_err(atomic::at(&src))?;
-                std::os::unix::fs::symlink(target, &dst).map_err(atomic::at(&dst))?;
+                let target = std::fs::read_link(&src).map_err(fsutil::at(&src))?;
+                std::os::unix::fs::symlink(target, &dst).map_err(fsutil::at(&dst))?;
             } else if ft.is_dir() {
-                std::fs::create_dir(&dst).map_err(atomic::at(&dst))?;
+                std::fs::create_dir(&dst).map_err(fsutil::at(&dst))?;
                 self.copy_skel(&src, &dst, uid, gid)?;
-                std::fs::set_permissions(&dst, meta.permissions()).map_err(atomic::at(&dst))?;
+                std::fs::set_permissions(&dst, meta.permissions()).map_err(fsutil::at(&dst))?;
             } else if ft.is_file() {
-                std::fs::copy(&src, &dst).map_err(atomic::at(&dst))?;
+                std::fs::copy(&src, &dst).map_err(fsutil::at(&dst))?;
             } else {
                 continue;
             }
@@ -518,11 +519,11 @@ fn compact(v: &Value) -> String {
 
 fn replace_symlink(target: &str, link: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(link) {
-        Ok(_) => std::fs::remove_file(link).map_err(atomic::at(link))?,
+        Ok(_) => std::fs::remove_file(link).map_err(fsutil::at(link))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(atomic::at(link)(e)),
+        Err(e) => return Err(fsutil::at(link)(e)),
     }
-    std::os::unix::fs::symlink(target, link).map_err(atomic::at(link))
+    std::os::unix::fs::symlink(target, link).map_err(fsutil::at(link))
 }
 
 /// `mkdir -p`, new directories 0755 whatever the umask, existing ones left
@@ -535,9 +536,9 @@ fn mkdir_p(dir: &Path) -> io::Result<()> {
         mkdir_p(parent)?;
     }
     match std::fs::create_dir(dir) {
-        Ok(()) => atomic::set_mode(dir, 0o755),
+        Ok(()) => fsutil::set_mode(dir, 0o755),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
-        Err(e) => Err(atomic::at(dir)(e)),
+        Err(e) => Err(fsutil::at(dir)(e)),
     }
 }
 
@@ -578,8 +579,8 @@ users:
     /// /etc/group, a skeleton, and no accounts of its own.
     fn target() -> Scratch {
         let s = Scratch::new("offline");
-        s.passwd("root:x:0:0::/root:/bin/bash\n");
-        s.group("root:x:0:\nwheel:x:10:\nvideo:x:39:\naudio:x:63:\ninput:x:104:\n");
+        s.write("etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        s.write("etc/group", "root:x:0:\nwheel:x:10:\nvideo:x:39:\naudio:x:63:\ninput:x:104:\n");
         s.write("etc/skel/.bashrc", b"# skel\n");
         s.write("etc/skel/.config/app.conf", b"x\n");
         std::fs::create_dir_all(s.path("home")).expect("home");
@@ -762,7 +763,7 @@ users:
     #[test]
     fn an_account_already_in_etc_passwd_is_refused() {
         let s = target();
-        s.passwd("root:x:0:0::/root:/bin/sh\nop:x:1000:1000::/home/op:/bin/sh\n");
+        s.write("etc/passwd", "root:x:0:0::/root:/bin/sh\nop:x:1000:1000::/home/op:/bin/sh\n");
         let m = mapped("users:\n  - name: op\n", s.dir());
         assert!(bake(s.dir(), &m.outputs, &Owners::default()).is_err());
     }
@@ -771,7 +772,7 @@ users:
     fn a_group_etc_group_numbers_differently_is_refused() {
         let s = target();
         let m = mapped("users:\n  - name: op\n", s.dir());
-        s.group("op:x:1500:\n");
+        s.write("etc/group", "op:x:1500:\n");
         assert!(bake(s.dir(), &m.outputs, &Owners::default()).is_err());
     }
 
@@ -795,10 +796,10 @@ users:
     #[test]
     fn a_duplicate_passwd_name_resolves_to_its_first_entry() {
         let s = target();
-        s.passwd(
+        s.write("etc/passwd", 
             "root:x:0:0::/root:/bin/bash\nsvc:x:900:900::/:/bin/sh\nsvc:x:901:901::/:/bin/sh\n",
         );
-        s.group("root:x:0:\nsvc:x:900:\nsvc:x:901:\n");
+        s.write("etc/group", "root:x:0:\nsvc:x:900:\nsvc:x:901:\n");
         let m = mapped(
             "write_files:\n  - path: /etc/svc.conf\n    content: x\n    owner: svc:svc\n",
             s.dir(),
@@ -953,7 +954,7 @@ users:
         let s = target();
         let m = mapped("users:\n  - name: op\n", s.dir());
         let gid = json_credential(&m, "userdb.group.op")["gid"].clone();
-        s.group(&format!("root:x:0:\nop:x:{gid}:\n"));
+        s.write("etc/group", format!("root:x:0:\nop:x:{gid}:\n"));
         bake(s.dir(), &m.outputs, &Owners::default()).expect("bake");
         assert!(s.path("etc/userdb/op.user").is_file());
         assert!(!s.path("etc/userdb/op.group").exists());

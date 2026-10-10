@@ -14,13 +14,13 @@
 #![forbid(unsafe_code)]
 
 mod args;
-// The lib's copy is cfg(test) there and unreachable here; this one only
-// needs Scratch.
+// The lib's copy is cfg(test) there and unreachable here.
 #[cfg(test)]
-#[allow(dead_code)]
 mod testutil;
 
-use instance_setup::{atomic, datasource, interpret, map, mount, offline, sink};
+#[cfg(test)]
+use instance_setup::atomic;
+use instance_setup::{datasource, fsutil, interpret, map, mount, offline, sink};
 
 use std::io;
 use std::path::Path;
@@ -199,7 +199,7 @@ fn cmdline_opts_in(cmdline: &str) -> bool {
 /// operator.
 fn acquire_from_files(args: &Args) -> io::Result<Seed> {
     let user_data = match &args.seed.user_data_file {
-        Some(path) => Some(std::fs::read(path).map_err(atomic::at(path))?),
+        Some(path) => Some(std::fs::read(path).map_err(fsutil::at(path))?),
         None => None,
     };
     Ok(Seed {

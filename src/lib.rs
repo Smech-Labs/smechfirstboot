@@ -6,6 +6,7 @@
 
 pub mod atomic;
 pub mod datasource;
+pub mod fsutil;
 pub mod ids;
 pub mod interpret;
 pub mod map;

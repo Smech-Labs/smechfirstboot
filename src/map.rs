@@ -809,7 +809,7 @@ mod tests {
     #[test]
     fn a_user_gid_naming_a_group_in_use_is_not_a_collision() {
         let s = crate::testutil::Scratch::new("usergid");
-        s.group("users:x:100:\n");
+        s.write("etc/group", "users:x:100:\n");
         let cfg = CloudConfig::parse(
             "users:\n  - name: a\n    uid: 1000\n    gid: 1000\n  - name: b\n    gid: 100\n",
         )
@@ -817,7 +817,7 @@ mod tests {
         let m = map(&cfg, s.dir(), Target::Live);
         assert!(m.warnings.is_empty(), "{:?}", m.warnings);
 
-        s.passwd("x:x:1000:1000::/:/bin/sh\n");
+        s.write("etc/passwd", "x:x:1000:1000::/:/bin/sh\n");
         let m = map(&cfg, s.dir(), Target::Live);
         assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
         assert!(m.warnings[0].starts_with("uid 1000"), "{:?}", m.warnings);
@@ -1775,7 +1775,7 @@ mod tests {
     #[test]
     fn a_seed_id_the_same_account_already_has_is_not_warned_about() {
         let s = Scratch::new("own-id");
-        s.passwd("op:x:1000:1000::/home/op:/bin/sh\n");
+        s.write("etc/passwd", "op:x:1000:1000::/home/op:/bin/sh\n");
         let cfg = CloudConfig::parse("users:\n  - name: op\n    uid: 1000\n").expect("parse");
         let m = map(&cfg, s.dir(), Target::Live);
         assert!(

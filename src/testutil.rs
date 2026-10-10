@@ -31,19 +31,12 @@ impl Scratch {
     }
 
     /// Write `body` to `rel`, creating leading directories.
-    pub fn write(&self, rel: &str, body: &[u8]) {
+    pub fn write(&self, rel: &str, body: impl AsRef<[u8]>) {
         let p = self.0.join(rel);
         std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         std::fs::write(p, body).expect("write");
     }
 
-    pub fn passwd(&self, body: &str) {
-        self.write("etc/passwd", body.as_bytes());
-    }
-
-    pub fn group(&self, body: &str) {
-        self.write("etc/group", body.as_bytes());
-    }
 }
 
 impl Drop for Scratch {

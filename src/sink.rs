@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::atomic;
+use crate::fsutil;
 use crate::map::Output;
 
 /// Credential store for unencrypted credentials, relative to the sink root.
@@ -127,7 +128,7 @@ impl Sink {
 
     /// The commands a previous run wrote, if any. Empty when there is no file.
     pub fn read_commands(&self) -> io::Result<Vec<Vec<String>>> {
-        let at = atomic::at(&self.command_file);
+        let at = fsutil::at(&self.command_file);
         match std::fs::read(&self.command_file) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| at(io::Error::other(e))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -157,8 +158,8 @@ fn is_valid_credential_name(name: &str) -> bool {
 /// group- and world-readable on a default umask -- and systemd refuses to load
 /// from it.
 fn ensure_dir(dir: &Path, mode: u32) -> io::Result<()> {
-    std::fs::create_dir_all(dir).map_err(atomic::at(dir))?;
-    atomic::set_mode(dir, mode)
+    std::fs::create_dir_all(dir).map_err(fsutil::at(dir))?;
+    fsutil::set_mode(dir, mode)
 }
 
 #[cfg(test)]

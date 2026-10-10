@@ -33,7 +33,7 @@ use rustix::fs::{Mode, OFlags};
 /// hash is never readable at the umask's mode, not even for the window a
 /// chmod after the rename would leave.
 pub fn write(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
-    write_inner(path, contents, mode).map_err(at(path))
+    write_inner(path, contents, mode).map_err(crate::fsutil::at(path))
 }
 
 fn write_inner(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
@@ -68,17 +68,6 @@ fn write_inner(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
-}
-
-pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(at(path))
-}
-
-/// Prefix an error with the path it happened on. One run writes several
-/// files, and on a locked-root instance the console line is all there is.
-pub fn at(path: &Path) -> impl FnOnce(io::Error) -> io::Error + use<> {
-    let path = path.display().to_string();
-    move |e| io::Error::new(e.kind(), format!("{path}: {e}"))
 }
 
 /// fsync a directory so a rename into it survives a crash. std has no portable

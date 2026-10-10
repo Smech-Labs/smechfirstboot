@@ -189,8 +189,8 @@ mod tests {
     #[test]
     fn ids_already_in_use_are_skipped() {
         let s = Scratch::new("taken");
-        s.passwd("root:x:0:0::/root:/bin/sh\nbuild:x:1000:1000::/home/build:/bin/sh\n");
-        s.group("wheel:x:998:\nbuild:x:1001:\n");
+        s.write("etc/passwd", "root:x:0:0::/root:/bin/sh\nbuild:x:1000:1000::/home/build:/bin/sh\n");
+        s.write("etc/group", "wheel:x:998:\nbuild:x:1001:\n");
         let mut a = Allocator::new(&s.0);
         // 1000 is taken by the passwd entry, 1001 by the group entry.
         assert_eq!(a.allocate(), Some(1002));
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn allocation_is_deterministic() {
         let s = Scratch::new("determ");
-        s.passwd("build:x:1000:1000::/home/build:/bin/sh\n");
+        s.write("etc/passwd", "build:x:1000:1000::/home/build:/bin/sh\n");
         let run = || {
             let mut a = Allocator::new(&s.0);
             (a.allocate(), a.allocate(), a.allocate())
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn malformed_passwd_lines_are_ignored() {
         let s = Scratch::new("malformed");
-        s.passwd("garbage\n::\nx:y:notanumber:z\nok:x:1000:1000::/:/bin/sh\n\n");
+        s.write("etc/passwd", "garbage\n::\nx:y:notanumber:z\nok:x:1000:1000::/:/bin/sh\n\n");
         let mut a = Allocator::new(&s.0);
         assert_eq!(a.allocate(), Some(1001));
     }
@@ -259,8 +259,8 @@ mod tests {
     #[test]
     fn passwd_and_group_names_are_recorded() {
         let s = Scratch::new("names");
-        s.passwd("build:x:1000:1000::/home/build:/bin/sh\n");
-        s.group("wheel:x:10:\n");
+        s.write("etc/passwd", "build:x:1000:1000::/home/build:/bin/sh\n");
+        s.write("etc/group", "wheel:x:10:\n");
         let a = Allocator::new(&s.0);
         assert_eq!(a.existing_user("build"), Some(1000));
         assert_eq!(a.existing_group("wheel"), Some(10));

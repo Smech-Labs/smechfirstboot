@@ -145,9 +145,9 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let f = match rustix::fs::open(path, flags, Mode::empty()) {
         Ok(fd) => std::fs::File::from(fd),
         Err(e) if e == rustix::io::Errno::NOENT => return Ok(None),
-        Err(e) => return Err(crate::atomic::at(path)(e.into())),
+        Err(e) => return Err(crate::fsutil::at(path)(e.into())),
     };
-    let meta = f.metadata().map_err(crate::atomic::at(path))?;
+    let meta = f.metadata().map_err(crate::fsutil::at(path))?;
     if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -167,7 +167,7 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::with_capacity(size as usize);
     f.take(DOCUMENT_MAX + 1)
         .read_to_end(&mut buf)
-        .map_err(crate::atomic::at(path))?;
+        .map_err(crate::fsutil::at(path))?;
     if buf.len() as u64 > DOCUMENT_MAX {
         return Err(io::Error::other(format!(
             "{}: exceeds the {DOCUMENT_MAX}-byte seed document limit",
@@ -219,12 +219,12 @@ mod tests {
     #[test]
     fn a_document_at_the_cap_is_read_and_one_past_it_is_refused() {
         let s = Scratch::new("cap");
-        s.write("meta-data", &vec![b'x'; DOCUMENT_MAX as usize]);
+        s.write("meta-data", vec![b'x'; DOCUMENT_MAX as usize]);
         let read = read_optional(&s.0.join("meta-data")).expect("at the cap");
         assert_eq!(read.map(|v| v.len()), Some(DOCUMENT_MAX as usize));
         assert_eq!(DOCUMENT_MAX, 4 << 20);
 
-        s.write("user-data", &vec![b'x'; DOCUMENT_MAX as usize + 1]);
+        s.write("user-data", vec![b'x'; DOCUMENT_MAX as usize + 1]);
         let err = read_optional(&s.0.join("user-data")).expect_err("over the cap");
         assert!(err.to_string().contains("seed document limit"), "{err}");
     }
