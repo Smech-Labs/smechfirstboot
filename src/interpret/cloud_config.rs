@@ -143,6 +143,8 @@ pub struct Repo {
     pub priority: i64,
     pub enabled: bool,
     pub consumes: Vec<String>,
+    /// pkg-repos.d(5)'s record of the product line; written through.
+    pub stream: Option<String>,
 }
 
 impl Default for Repo {
@@ -158,6 +160,7 @@ impl Default for Repo {
             priority: 0,
             enabled: true,
             consumes: Vec::new(),
+            stream: None,
         }
     }
 }
@@ -311,12 +314,12 @@ impl CloudConfig {
                 "name" => u.name = req_str(key, value)?,
                 "uid" => u.uid = Some(req_id(key, value)?),
                 "gid" => u.gid = Some(req_id(key, value)?),
-                "gecos" => u.gecos = non_empty(value),
-                "homedir" => u.homedir = non_empty(value),
-                "shell" => u.shell = non_empty(value),
-                "primary-group" => u.primary_group = non_empty(value),
+                "gecos" => u.gecos = opt_str(key, value)?,
+                "homedir" => u.homedir = opt_str(key, value)?,
+                "shell" => u.shell = opt_str(key, value)?,
+                "primary-group" => u.primary_group = opt_name(key, value)?,
                 "groups" => u.groups = string_list(value),
-                "passwd" => u.passwd = non_empty(value),
+                "passwd" => u.passwd = opt_str(key, value)?,
                 "lock-passwd" => u.lock_passwd = req_bool(key, value)?,
                 "ssh-authorized-keys" => u.ssh_authorized_keys = string_or_list(value),
                 "sudo" => u.sudo = string_or_list(value),
@@ -399,7 +402,7 @@ impl CloudConfig {
                     }
                 },
                 "owner" => {
-                    if let Some(o) = non_empty(value) {
+                    if let Some(o) = opt_name(key, value)? {
                         w.owner = o;
                     }
                 }
@@ -463,9 +466,10 @@ impl CloudConfig {
             };
             match key {
                 "name" => r.name = req_str(key, value)?,
-                "url" => r.url = non_empty(value),
-                "path" => r.path = non_empty(value),
-                "tuf_root" => r.tuf_root = non_empty(value),
+                "url" => r.url = opt_str(key, value)?,
+                "path" => r.path = opt_str(key, value)?,
+                "tuf_root" => r.tuf_root = opt_str(key, value)?,
+                "stream" => r.stream = opt_str(key, value)?,
                 "priority" => {
                     r.priority = value
                         .as_i64()
@@ -576,7 +580,8 @@ fn req_bool(key: &str, value: &Yaml) -> Result<bool, String> {
 
 /// A uid or gid. Refused rather than dropped when out of range or mistyped:
 /// allocating a different id silently puts the wrong owner on a persistent
-/// /home. 4294967295 is (uid_t)-1 and never an id.
+/// /home. 4294967295 is (uid_t)-1 and never an id; systemd refuses 65535
+/// too, and with one such record the whole userdb load.
 fn req_id(key: &str, value: &Yaml) -> Result<u32, String> {
     let n = match value {
         Yaml::Integer(n) => Some(*n),
@@ -584,8 +589,8 @@ fn req_id(key: &str, value: &Yaml) -> Result<u32, String> {
         _ => None,
     };
     n.and_then(|n| u32::try_from(n).ok())
-        .filter(|&n| n != u32::MAX)
-        .ok_or_else(|| format!("{key}: expected an integer 0..=4294967294"))
+        .filter(|&n| n != u32::MAX && n != u32::from(u16::MAX))
+        .ok_or_else(|| format!("{key}: expected an integer 0..=4294967294, except 65535"))
 }
 
 /// A user or group name, which becomes a credential filename and a sudoers.d
@@ -626,6 +631,25 @@ fn non_empty(value: &Yaml) -> Option<String> {
     match value.as_str() {
         Some(s) if !s.is_empty() => Some(s.to_string()),
         _ => None,
+    }
+}
+
+/// An optional string key. Null or empty is absent; any other non-string is
+/// refused, not read as absent: `passwd: 12345` quietly locked the account.
+fn opt_str(key: &str, value: &Yaml) -> Result<Option<String>, String> {
+    match value {
+        Yaml::Null => Ok(None),
+        Yaml::String(s) => Ok(Some(s.clone()).filter(|s| !s.is_empty())),
+        _ => Err(format!("{key}: expected a string")),
+    }
+}
+
+/// [`opt_str`] for a key that names an account or group, where a number is
+/// the likely mistake.
+fn opt_name(key: &str, value: &Yaml) -> Result<Option<String>, String> {
+    match value {
+        Yaml::Integer(_) => Err(format!("{key}: expected a name, not a number")),
+        v => opt_str(key, v),
     }
 }
 
@@ -951,6 +975,11 @@ users:
             ("uid: \"x\"", "uid"),
             ("lock_passwd: maybe", "lock_passwd"),
             ("system: 1", "system"),
+            ("uid: 65535", "uid"),
+            ("gid: 65535", "gid"),
+            ("passwd: 12345", "passwd: expected a string"),
+            ("shell: 1", "shell: expected a string"),
+            ("primary_group: 100", "primary_group: expected a name, not a number"),
         ] {
             let c = parse(&format!("users:\n  - name: op\n    {kv}\n"));
             assert!(c.users.is_empty(), "{kv} was accepted");
@@ -962,6 +991,21 @@ users:
             "{:?}",
             c.warnings
         );
+    }
+
+    /// F5 of the 2026-10-08 review: a wrong-typed value for a known key was
+    /// read as absent, with no warning.
+    #[test]
+    fn a_mistyped_file_owner_or_repo_url_refuses_the_entry_by_name() {
+        let c = parse("write_files:\n  - path: /etc/x\n    owner: 1000\n");
+        assert!(c.write_files.is_empty());
+        assert!(c.warnings[0].contains("owner: expected a name, not a number"), "{:?}", c.warnings);
+        let c = parse("repos:\n  - name: R\n    url: 5\n");
+        assert!(c.repos.is_empty());
+        assert!(c.warnings[0].contains("url: expected a string"), "{:?}", c.warnings);
+        let c = parse("repos:\n  - name: R\n    path: /srv/r\n    stream: Sandcastle\n");
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.repos[0].stream.as_deref(), Some("Sandcastle"));
     }
 
     #[test]

@@ -97,6 +97,9 @@ pub fn render_for(repo: &Repo, anchor: Option<&str>, offline: bool) -> String {
             .collect();
         out.push_str(&format!("consumes = [{}]\n", names.join(", ")));
     }
+    if let Some(stream) = &repo.stream {
+        out.push_str(&format!("stream = \"{}\"\n", escape_toml(stream)));
+    }
 
     out
 }
@@ -352,6 +355,13 @@ mod tests {
         assert!(!is_valid_name("a\nname = \"x\""));
         assert!(is_valid_name("Base"));
         assert!(is_valid_name("common-2.0_x"));
+    }
+
+    /// F6: pkg-repos.d(5)'s optional `stream`, written after `consumes`.
+    #[test]
+    fn a_stream_is_written_through() {
+        let r = Repo { path: Some("/srv/b".into()), stream: Some("Sandcastle".into()), ..repo("Base") };
+        assert!(render(&r, None).ends_with("enabled = true\nstream = \"Sandcastle\"\n"), "{}", render(&r, None));
     }
 
     /// pkg-repos.d(5) FILE NAMING CONVENTION, verbatim.

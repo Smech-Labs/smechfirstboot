@@ -359,6 +359,16 @@ fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
     if user.sudo.is_empty() {
         return;
     }
+    // @includedir skips a file whose name holds a dot, with no warning: the
+    // grant would be written and never read. Encoding the dot could collide
+    // with another account's name.
+    if user.name.contains('.') {
+        m.warn(format!(
+            "sudo: {}: sudo ignores drop-ins whose name contains a dot, not written",
+            user.name
+        ));
+        return;
+    }
 
     let marker = match m.target {
         Target::Live => SUDOERS_LIVE_MARKER,
@@ -1368,6 +1378,15 @@ mod tests {
     #[test]
     fn other_controls_are_escaped_not_passed_raw() {
         assert_eq!(escape_tmpfiles("a\u{1}b\u{7f}"), "a\\x01b\\x7f");
+    }
+
+    /// F4: @includedir skips a dotted file name, so the grant was written
+    /// and never read.
+    #[test]
+    fn sudo_for_a_dotted_name_is_refused_not_written_where_sudo_never_looks() {
+        let m = map_str("users:\n  - name: first.last\n    sudo: ALL=(ALL) ALL\n");
+        assert!(!tmpfiles(&m).iter().any(|l| l.contains("sudoers.d")), "{:?}", tmpfiles(&m));
+        assert!(m.warnings.iter().any(|w| w.contains("contains a dot")), "{:?}", m.warnings);
     }
 
     #[test]

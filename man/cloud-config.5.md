@@ -82,8 +82,9 @@ seed still lands.
 
 `uid`, `gid`
 :   Explicit numeric ids, as an integer or a numeric string. Anything else, or
-    a value outside 0 to 4294967294, refuses the account, instead of quietly
-    allocating a different id. A uid the image already uses is honoured, with a
+    a value outside 0 to 4294967294 or equal to 65535, refuses the account,
+    instead of quietly allocating a different id. systemd refuses 65535, and
+    a record it refuses fails every account in the seed. A uid the image already uses is honoured, with a
     warning. Two accounts with one uid own each other's files.
 
 `passwd`
@@ -101,7 +102,9 @@ seed still lands.
 `sudo`
 :   A list of sudoers lines, or a single line, never split on commas: a sudoers
     command list uses them. The account name is put in front automatically, so
-    `ALL=(ALL) NOPASSWD:ALL` becomes `<name> ALL=(ALL) NOPASSWD:ALL`.
+    `ALL=(ALL) NOPASSWD:ALL` becomes `<name> ALL=(ALL) NOPASSWD:ALL`. A name
+    with a dot in it gets no grant, with a warning: sudo skips any drop-in
+    whose file name holds a dot.
 
 `system`
 :   Boolean. Makes it a system account.
@@ -260,7 +263,11 @@ with one deliberate difference, in `tuf_root`.
     `/etc/pkg/repos.d/` on the target. An image bake writes `Base`, and a seed
     adding `Common` on top of it is the ordinary case. A repository whose
     provider is refused is refused too, and so is every member of a `consumes`
-    cycle.
+    cycle, counting the edges of drop-ins already on the target.
+
+`stream`
+:   Optional. The product line the repository belongs to, written through
+    as pkg-repos.d(5)'s record of it.
 
 An unknown key refuses that entry, just as it's an error in the drop-in format
 itself.
