@@ -88,6 +88,12 @@ impl Mapped {
         group: &str,
         contents: &str,
     ) -> Result<Output, String> {
+        // systemd reads a NUL as the end of a tmpfiles line, so whatever
+        // followed it would run as a directive of the seed's choosing, and
+        // cunescape has no way to carry one. Refused in both modes alike.
+        if contents.contains('\0') {
+            return Err("content contains a NUL byte".into());
+        }
         match self.target {
             Target::Live => {
                 tmpfiles_file_line_owned(path, mode, user, group, contents).map(Output::Tmpfiles)
@@ -647,16 +653,23 @@ pub fn is_literal_tmpfiles_path(s: &str) -> bool {
 }
 
 /// Escape file contents for the argument field, which tmpfiles C-unescapes
-/// and then specifier-expands. Backslash goes first so the introduced escapes
-/// are not doubled; `%` is doubled because an unknown specifier drops the line
-/// with exit 0 (`%wheel` in sudoers).
+/// and then specifier-expands. `%` is doubled because an unknown specifier
+/// drops the line with exit 0 (`%wheel` in sudoers); every other control is
+/// `\xHH`.
 fn escape_tmpfiles(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('\n', "\\n")
-        .replace('\t', "\\t")
-        .replace('\r', "\\r")
-        .replace('%', "%%");
+    let mut escaped = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\r' => escaped.push_str("\\r"),
+            '%' => escaped.push_str("%%"),
+            // A raw control is one more way to end or bend the line.
+            c if c.is_ascii_control() => escaped.push_str(&format!("\\x{:02x}", c as u32)),
+            c => escaped.push(c),
+        }
+    }
     // tmpfiles trims the argument and reads a bare `-` as no argument.
     if escaped == "-" {
         return "\\x2d".into();
@@ -1330,6 +1343,31 @@ mod tests {
         let m = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Live);
         assert!(tmpfiles(&m).iter().all(|l| !l.contains("repos.d/00-a.toml")), "{:?}", tmpfiles(&m));
         assert!(m.warnings.iter().any(|w| w.contains("repos: A: not configured") && w.contains("cycle")), "{:?}", m.warnings);
+    }
+
+    /// S1 of the 2026-10-08 instance-setup review: a NUL ended the tmpfiles
+    /// line, and what followed ran as a directive of the seed's choosing.
+    #[test]
+    fn a_nul_in_content_a_sudo_rule_or_an_anchor_writes_nothing() {
+        for seed in [
+            "write_files:\n  - path: /etc/a.conf\n    content: \"x\\0f+ /etc/evil 0644 - - - pwned\"\n",
+            "users:\n  - name: op\n    sudo: \"ALL=(ALL) ALL\\0f+ /etc/evil2 0644 - - - x\"\n",
+            "repos:\n  - name: R\n    url: https://x/r\n    tuf_root: \"{}\\0f+ /etc/evil3 0644 - - - x\"\n",
+        ] {
+            for target in [Target::Live, Target::Offline] {
+                let m = map(&CloudConfig::parse(seed).expect("parse"), Path::new("/nonexistent"), target);
+                assert!(
+                    !m.outputs.iter().any(|o| matches!(o, Output::Tmpfiles(_) | Output::File { .. })),
+                    "{seed}"
+                );
+                assert!(m.warnings.iter().any(|w| w.contains("NUL")), "{seed}: {:?}", m.warnings);
+            }
+        }
+    }
+
+    #[test]
+    fn other_controls_are_escaped_not_passed_raw() {
+        assert_eq!(escape_tmpfiles("a\u{1}b\u{7f}"), "a\\x01b\\x7f");
     }
 
     #[test]

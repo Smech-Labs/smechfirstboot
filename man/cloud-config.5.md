@@ -328,7 +328,9 @@ was built for is pointing gdm(8) at an autologin account: gdm reads exactly
     below.
 
 `content`
-:   The file's contents. Defaults to empty.
+:   The file's contents. Defaults to empty. A NUL byte is refused, and so is
+    one in a `sudo` rule or a `tuf_root`: systemd reads a NUL as the end of a
+    `tmpfiles.extra` line, and the rest would run as a line of its own.
 
 `permissions`
 :   Defaults to `0644`. It must be a *quoted* string of three or four octal

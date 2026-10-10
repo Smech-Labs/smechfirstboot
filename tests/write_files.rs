@@ -203,3 +203,17 @@ fn revocation_removes_only_what_an_earlier_boot_wrote() {
     assert!(root.join("etc/sudoers.d/50-instance-setup-admin").exists(), "the bake's grant went");
     assert!(root.join("etc/pkg/repos.d/10-image.toml").exists(), "the image's drop-in went");
 }
+
+/// S1 of the 2026-10-08 review: a NUL in content ended the line, and the
+/// rest ran as a directive of the seed's choosing.
+#[test]
+fn a_nul_in_content_creates_no_other_file() {
+    let seed = "#cloud-config\nwrite_files:\n  - path: /etc/ok.conf\n    content: fine\n  - path: /etc/a.conf\n    content: \"x\\0f+ /etc/evil 0644 - - - pwned\"\n";
+    let Some(s) = provision("nul", seed) else {
+        return;
+    };
+    let root = s.path().join("root");
+    assert!(root.join("etc/ok.conf").exists());
+    assert!(!root.join("etc/evil").exists(), "the injected directive ran");
+    assert!(!root.join("etc/a.conf").exists(), "the refused file was written");
+}

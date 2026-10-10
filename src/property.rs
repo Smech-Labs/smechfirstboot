@@ -80,7 +80,8 @@ const NAMES: &[&str] = &[
     "op", "alice", "Base", "a.b", "../evil", "bad name", "-x", "wheel",
 ];
 const CONTENT: &[&str] = &[
-    "a", " ", "-", "%", "%H", "\\", "\\x41", "\n", "\t", "\r", "\"", "'", "#", ":", "\u{7f}",
+    "a", " ", "-", "%", "%H", "\\", "\\x41", "\n", "\t", "\r", "\"", "'", "#", ":", "\u{7f}", "\0",
+    "\u{1}",
 ];
 const HOSTS: &[&str] = &[
     "box",
@@ -170,6 +171,9 @@ fn no_generated_seed_escapes_its_fields() {
                         lines += 1;
                         assert!(line.ends_with('\n'), "{doc}\n{line:?}");
                         assert_eq!(line.matches('\n').count(), 1, "{doc}\n{line:?}");
+                        // systemd ends a line at NUL too, and a raw CR is no
+                        // part of a single line either.
+                        assert!(!line.contains(['\0', '\r']), "{doc}\n{line:?}");
                         let f: Vec<&str> = line.trim_end_matches('\n').splitn(7, ' ').collect();
                         assert_eq!(f[0], "f+", "{doc}\n{line:?}");
                         assert_eq!(f.len(), 7, "{doc}\n{line:?}");

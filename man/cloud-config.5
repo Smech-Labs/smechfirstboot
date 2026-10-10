@@ -353,7 +353,9 @@ directory no package ships still works\. See "Which paths are refused?"
 below\.
 .TP
 \f[B]\f[CB]content\f[B]\f[R]
-The file's contents\. Defaults to empty\.
+The file's contents\. Defaults to empty\. A NUL byte is refused, and so is
+one in a \f[CR]sudo\f[R] rule or a \f[CR]tuf_root\f[R]: systemd reads a NUL as the end of a
+\f[CR]tmpfiles\.extra\f[R] line, and the rest would run as a line of its own\.
 .TP
 \f[B]\f[CB]permissions\f[B]\f[R]
 Defaults to \f[CR]0644\f[R]\. It must be a \f[I]quoted\f[R] string of three or four octal
