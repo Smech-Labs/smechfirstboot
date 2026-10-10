@@ -101,7 +101,10 @@ Three places take strings from the seed and hand them somewhere that cares:
   losing the escalation is better than losing the account. A malformed drop-in
   that landed would break `sudo` for every account on the system. A grant a
   later seed drops, or whose new body visudo refuses, is removed on that boot;
-  with no seed present nothing is revoked, so pulling the seed does not.
+  with no seed present nothing is revoked, so pulling the seed does not. Only
+  what an earlier *boot* wrote is revoked: a grant `--offline` baked at install
+  time is marked as such and stays, whatever seed a later boot finds. On a
+  locked-root install it is the admin's only way back in.
 - **Commands.** `runcmd`, `fbootcmd` and `packages` are executed as argv,
   never through a shell, and are stored as a JSON array of argv arrays so that
   property is structural rather than remembered.

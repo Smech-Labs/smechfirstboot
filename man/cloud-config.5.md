@@ -170,9 +170,11 @@ drop-in is written unchecked, with a warning.
 
 ## How do I take a grant back?
 
-Drop it from the seed. Any `/etc/sudoers.d/50-instance-setup-*` that the
-current seed doesn't produce is removed on that boot, including one whose new
-body visudo refused. A boot with no seed at all changes nothing.
+Drop it from the seed. Any `/etc/sudoers.d/50-instance-setup-*` that an
+earlier boot wrote and the current seed doesn't produce is removed on that
+boot, including one whose new body visudo refused. A boot with no seed at all
+changes nothing. A grant baked with `--offline` at install time is never
+removed by a seed found at boot; edit or delete that file by hand.
 
 # GROUPS
 
@@ -295,8 +297,10 @@ it: it refuses every later `pkg` command, for every repository. Writing one bad
 entry through would cost you the repositories that were fine.
 
 A drop-in that an earlier boot's seed wrote, and the current one no longer
-produces, is removed, the same way `sudo` grants are. Drop-ins that
-instance-setup(8) didn't write are never touched.
+produces, is removed with its trust anchor, the same way `sudo` grants are,
+unless another drop-in still consumes it: then it is kept, with a warning.
+Drop-ins that instance-setup(8) didn't write, or that `--offline` baked, are
+never touched.
 
 A trust anchor over 4095 bytes can't be carried, and is reported. See NOTES in
 instance-setup(8).

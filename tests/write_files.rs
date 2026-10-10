@@ -18,10 +18,16 @@ use std::process::Command;
 use common::{BIN, Scratch, have, skip};
 
 /// Run instance-setup over `user_data` into a staging root, then hand the
-/// `tmpfiles.extra` it produced to the real `systemd-tmpfiles --create`.
+/// `tmpfiles.extra` it produced to the real `systemd-tmpfiles --create
+/// --remove`, as systemd-tmpfiles-setup.service runs it.
 ///
 /// Returns the root the files landed in.
 fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
+    provision_over(tag, user_data, |_| {})
+}
+
+/// [`provision`] into a root `prepare` populated first.
+fn provision_over(tag: &str, user_data: &str, prepare: impl FnOnce(&std::path::Path)) -> Option<Scratch> {
     if !have("systemd-tmpfiles") {
         skip("systemd-tmpfiles not present");
         return None;
@@ -33,6 +39,7 @@ fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
 
     let root = s.path().join("root");
     std::fs::create_dir_all(&root).expect("root");
+    prepare(&root);
 
     let out = Command::new(BIN)
         .arg("--root")
@@ -64,6 +71,7 @@ fn provision(tag: &str, user_data: &str) -> Option<Scratch> {
 
     let out = Command::new("systemd-tmpfiles")
         .arg("--create")
+        .arg("--remove")
         .arg("--root")
         .arg(&root)
         .arg(&conf)
@@ -165,4 +173,33 @@ fn edge_spaces_and_a_bare_dash_land_verbatim() {
         let got = std::fs::read_to_string(s.path().join("root/etc").join(name)).expect(name);
         assert_eq!(got, want, "{name}");
     }
+}
+
+/// T1 of the 2026-10-08 instance-setup review: revocation's `r` lines, run
+/// through the real tool. A boot's grant the seed dropped goes; a bake's
+/// grant and an image's own drop-in stay.
+#[test]
+fn revocation_removes_only_what_an_earlier_boot_wrote() {
+    let put = |root: &std::path::Path, rel: &str, body: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    };
+    let Some(s) = provision_over("revoke", "#cloud-config\nhostname: vm1\n", |root| {
+        put(root, "etc/sudoers.d/50-instance-setup-op", "# instance-setup: sudo for op\nop ALL=(ALL) ALL\n");
+        put(root, "etc/sudoers.d/50-instance-setup-admin", "# instance-setup --offline: sudo for admin\nadmin ALL=(ALL) ALL\n");
+        put(
+            root,
+            "etc/pkg/repos.d/10-old.toml",
+            "# Written by instance-setup from the instance seed.\nname = \"Old\"\npath = \"/srv/old\"\n",
+        );
+        put(root, "etc/pkg/repos.d/10-image.toml", "name = \"Image\"\npath = \"/srv\"\n");
+    }) else {
+        return;
+    };
+    let root = s.path().join("root");
+    assert!(!root.join("etc/sudoers.d/50-instance-setup-op").exists(), "the boot's grant stayed");
+    assert!(!root.join("etc/pkg/repos.d/10-old.toml").exists(), "the boot's repository stayed");
+    assert!(root.join("etc/sudoers.d/50-instance-setup-admin").exists(), "the bake's grant went");
+    assert!(root.join("etc/pkg/repos.d/10-image.toml").exists(), "the image's drop-in went");
 }

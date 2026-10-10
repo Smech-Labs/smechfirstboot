@@ -60,11 +60,19 @@ pub struct Mapped {
     pub outputs: Vec<Output>,
     pub warnings: Vec<String>,
     target: Target,
+    /// The on-target path of every file output, for revocation.
+    written: Vec<String>,
 }
 
 impl Mapped {
     fn warn(&mut self, msg: String) {
         self.warnings.push(msg);
+    }
+
+    /// Emit a file output, remembering its path.
+    fn push_file(&mut self, out: Output, path: &str) {
+        self.written.push(path.to_string());
+        self.outputs.push(out);
     }
 
     /// A file owned by root, in the form the target takes.
@@ -102,6 +110,10 @@ impl Mapped {
 /// sort before or after it deliberately.
 const SUDOERS_D: &str = "/etc/sudoers.d";
 const SUDOERS_PREFIX: &str = "50-instance-setup-";
+/// First line of a drop-in, naming who wrote it: a seed found at boot
+/// revokes only what an earlier boot wrote, never what a bake granted.
+const SUDOERS_LIVE_MARKER: &str = "# instance-setup: sudo for ";
+const SUDOERS_OFFLINE_MARKER: &str = "# instance-setup --offline: sudo for ";
 
 fn sudoers_path(user: &str) -> String {
     format!("{SUDOERS_D}/{SUDOERS_PREFIX}{user}")
@@ -166,34 +178,44 @@ pub fn map_with(
 
 /// `f+` only rewrites the files this seed still names, so a sudo grant or a
 /// repository dropped from the seed would outlive it forever. Remove every
-/// file an earlier run wrote that this one did not; `systemd-tmpfiles-setup`
-/// runs with `--remove`. Live only: a bake has no boot to apply `r` on.
+/// file an earlier boot wrote that this one did not; `systemd-tmpfiles-setup`
+/// runs with `--remove`. Live only: a bake has no boot to apply `r` on. What
+/// a bake wrote is never revoked: its accounts persist in /etc/userdb, and
+/// on a locked-root install its sudo grant is the only way back in.
 fn revoke_stale(root: &Path, m: &mut Mapped) {
-    let written: Vec<String> = m
-        .outputs
-        .iter()
-        .filter_map(|o| match o {
-            Output::Tmpfiles(line) => line.strip_prefix("f+ ")?.split(' ').next(),
-            _ => None,
-        })
-        .map(str::to_string)
-        .collect();
     let sudoers = std::fs::read_dir(root.join(SUDOERS_D.trim_start_matches('/')))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|f| f.starts_with(SUDOERS_PREFIX))
-        .map(|f| format!("{SUDOERS_D}/{f}"));
-    let dropins = repos::configured(root)
-        .into_iter()
-        .filter(|c| c.ours)
-        .map(|c| c.path);
-    let mut stale: Vec<String> = sudoers
-        .chain(dropins)
-        .filter(|p| !written.contains(p))
-        .collect();
+        .map(|f| format!("{SUDOERS_D}/{f}"))
+        .filter(|p| written_live(root, p, SUDOERS_LIVE_MARKER));
+    let configured = repos::configured(root);
+    let mut stale: Vec<String> = Vec::new();
+    let written = m.written.clone();
+    for c in configured.iter().filter(|c| c.ours && !written.contains(&c.path)) {
+        // Revoking a repository something else still consumes would leave a
+        // dangling edge, and pkg refuses every command over one.
+        if let Some(user) = configured
+            .iter()
+            .find(|o| !o.ours && o.enabled && o.consumes.contains(&c.name))
+        {
+            m.warn(format!(
+                "{}: no longer granted by the seed, but {} still consumes it; not removed",
+                c.path, user.path
+            ));
+            continue;
+        }
+        stale.push(c.path.clone());
+        if let Some(anchor) = c.tuf_root.as_ref().filter(|a| a.starts_with("/etc/pkg/")) {
+            stale.push(anchor.clone());
+        }
+    }
+    stale.extend(sudoers);
+    stale.retain(|p| !m.written.contains(p));
     stale.sort();
+    stale.dedup();
     for path in stale {
         if is_literal_tmpfiles_path(&path) {
             m.warn(format!("{path}: no longer granted by the seed, removed"));
@@ -204,6 +226,21 @@ fn revoke_stale(root: &Path, m: &mut Mapped) {
             ));
         }
     }
+}
+
+/// Whether the file at on-target `path` was written by an earlier boot:
+/// a regular file whose first line carries the live marker and that is
+/// newer than a bake.
+fn written_live(root: &Path, path: &str, marker: &str) -> bool {
+    let host = root.join(path.trim_start_matches('/'));
+    if !std::fs::symlink_metadata(&host).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&host) else {
+        return false;
+    };
+    text.lines().next().is_some_and(|l| l.starts_with(marker))
+        && !crate::offline::predates_bake(root, &host)
 }
 
 fn reserve_seeded_ids(cfg: &CloudConfig, alloc: &mut Allocator, m: &mut Mapped) {
@@ -317,7 +354,11 @@ fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
         return;
     }
 
-    let mut body = format!("# instance-setup: sudo for {}\n", user.name);
+    let marker = match m.target {
+        Target::Live => SUDOERS_LIVE_MARKER,
+        Target::Offline => SUDOERS_OFFLINE_MARKER,
+    };
+    let mut body = format!("{marker}{}\n", user.name);
     for line in &user.sudo {
         // ucd prepended the account name (cloud-config.5.md:185), so a seed
         // says "ALL=(ALL) NOPASSWD:ALL" and means it for this user.
@@ -341,8 +382,9 @@ fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
         }
     }
 
-    match m.file(&sudoers_path(&user.name), "0440", &body) {
-        Ok(out) => m.outputs.push(out),
+    let path = sudoers_path(&user.name);
+    match m.file(&path, "0440", &body) {
+        Ok(out) => m.push_file(out, &path),
         Err(why) => m.warn(format!("sudo: {}: drop-in not written: {why}", user.name)),
     }
 }
@@ -356,7 +398,7 @@ fn map_hostname(cfg: &CloudConfig, m: &mut Mapped) {
         return;
     };
     match m.file("/etc/hostname", "0644", &format!("{hostname}\n")) {
-        Ok(out) => m.outputs.push(out),
+        Ok(out) => m.push_file(out, "/etc/hostname"),
         Err(why) => m.warn(format!("hostname: not persisted: {why}")),
     }
     if m.target == Target::Offline {
@@ -378,7 +420,7 @@ fn map_write_files(cfg: &CloudConfig, m: &mut Mapped) {
         // a group of the same name, which is what useradd would have made.
         let (user, group) = w.owner_parts();
         match m.file_owned(&w.path, &w.permissions, user, group, &w.content) {
-            Ok(out) => m.outputs.push(out),
+            Ok(out) => m.push_file(out, &w.path),
             Err(why) => m.warn(format!("write_files {}: not written: {why}", w.path)),
         }
     }
@@ -402,7 +444,7 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
         configured.retain(|c| !c.ours);
     }
     let mut kept: Vec<&cloud_config::Repo> = Vec::new();
-    let mut files: Vec<Vec<Output>> = Vec::new();
+    let mut files: Vec<Vec<(Output, String)>> = Vec::new();
 
     // Dropped rather than written through: each refusal is a load-time error
     // in pkg, which refuses every later pkg command for every repository.
@@ -429,14 +471,16 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
             None => (None, None),
         };
         let dropin = repos::dropin_path(&repo.name, repo.priority);
+        let offline = m.target == Target::Offline;
         match m.file(
             &dropin,
             "0644",
-            &repos::render(repo, anchor_path.as_deref()),
+            &repos::render_for(repo, anchor_path.as_deref(), offline),
         ) {
             Ok(out) => {
                 kept.push(repo);
-                files.push(anchor_out.into_iter().chain([out]).collect());
+                let anchor = anchor_out.zip(anchor_path);
+                files.push(anchor.into_iter().chain([(out, dropin)]).collect());
             }
             Err(why) => m.warn(format!("repos: {}: not configured: {why}", repo.name)),
         }
@@ -446,7 +490,11 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
     for (i, (repo, outs)) in kept.iter().zip(files).enumerate() {
         match dropped.iter().find(|d| d.0 == i) {
             Some((_, why)) => m.warn(format!("repos: {}: not configured: {why}", repo.name)),
-            None => m.outputs.extend(outs),
+            None => {
+                for (out, path) in outs {
+                    m.push_file(out, &path);
+                }
+            }
         }
     }
 }
@@ -1207,13 +1255,93 @@ mod tests {
 
     /// Removing a grant from the seed must remove it from the machine, or
     /// the account keeps root for good. A visudo-rejected body revokes too.
+    /// F1 of the 2026-10-08 instance-setup review: a VM booted from a baked
+    /// image with any seed attached lost the admin's only sudo grant.
+    #[test]
+    fn a_seed_found_at_boot_never_revokes_what_a_bake_wrote() {
+        let s = crate::testutil::Scratch::new("map-baked");
+        let seed = "users:\n  - name: op\n    sudo: ALL=(ALL) ALL\nrepos:\n  - name: Base\n    path: /srv/base\n";
+        let baked = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Offline);
+        for out in &baked.outputs {
+            if let Output::File { path, content, .. } = out {
+                s.write(path.trim_start_matches('/'), content.as_bytes());
+            }
+        }
+        let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        let r: Vec<&str> = tmpfiles(&later).into_iter().filter(|l| l.starts_with("r ")).collect();
+        assert!(r.is_empty(), "{r:?}");
+        assert!(later.warnings.is_empty(), "{:?}", later.warnings);
+    }
+
+    /// Bakes before 0.4.9 wrote the live header; the marker the bake writes
+    /// last tells their files from a later boot's.
+    #[test]
+    fn a_bake_from_before_the_offline_header_is_told_by_its_marker() {
+        let s = crate::testutil::Scratch::new("map-oldbake");
+        s.write("etc/sudoers.d/50-instance-setup-op", b"# instance-setup: sudo for op\nop ALL=(ALL) ALL\n");
+        s.write(crate::offline::BAKED_MARKER, b"");
+        let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        assert!(!tmpfiles(&later).iter().any(|l| l.starts_with("r ")), "{:?}", tmpfiles(&later));
+
+        // Written by a boot after the bake: newer than the marker, revoked.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s.write("etc/sudoers.d/50-instance-setup-two", b"# instance-setup: sudo for two\ntwo ALL=(ALL) ALL\n");
+        let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        let r: Vec<&str> = tmpfiles(&later).into_iter().filter(|l| l.starts_with("r ")).collect();
+        assert_eq!(r, ["r /etc/sudoers.d/50-instance-setup-two\n"]);
+    }
+
+    /// F7: a revoked repository's trust anchor goes with its drop-in.
+    #[test]
+    fn a_revoked_url_repository_takes_its_anchor_with_it() {
+        let s = crate::testutil::Scratch::new("map-anchor");
+        let old = cloud_config::Repo {
+            name: "Old".into(),
+            url: Some("https://x/repo".into()),
+            ..cloud_config::Repo::default()
+        };
+        s.write("etc/pkg/repos.d/10-old.toml", repos::render(&old, Some("/etc/pkg/old.root.json")).as_bytes());
+        s.write("etc/pkg/old.root.json", b"{}");
+        let m = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        let r: Vec<&str> = tmpfiles(&m).into_iter().filter(|l| l.starts_with("r ")).collect();
+        assert_eq!(r, ["r /etc/pkg/old.root.json\n", "r /etc/pkg/repos.d/10-old.toml\n"]);
+    }
+
+    /// F2 (a): a hand-written drop-in consuming the seeded repository keeps
+    /// it; removing it would leave a dangling edge and stop pkg.
+    #[test]
+    fn a_seeded_repository_something_still_consumes_is_kept() {
+        let s = crate::testutil::Scratch::new("map-consumed");
+        let a = cloud_config::Repo { name: "A".into(), path: Some("/srv/a".into()), ..cloud_config::Repo::default() };
+        s.write("etc/pkg/repos.d/10-a.toml", repos::render(&a, None).as_bytes());
+        s.write("etc/pkg/repos.d/20-t.toml", b"name = \"T\"\npath = \"/srv/t\"\nconsumes = [\"A\"]\n");
+        let m = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        assert!(!tmpfiles(&m).iter().any(|l| l.starts_with("r ")), "{:?}", tmpfiles(&m));
+        assert!(m.warnings.iter().any(|w| w.contains("20-t.toml still consumes it")), "{:?}", m.warnings);
+    }
+
+    /// F2 (b): a seed repo consuming a target drop-in that consumes it back
+    /// is a cycle pkg refuses.
+    #[test]
+    fn a_seed_repository_closing_a_cycle_through_the_target_is_dropped() {
+        let s = crate::testutil::Scratch::new("map-cycle");
+        s.write("etc/pkg/repos.d/20-t.toml", b"name = \"T\"\npath = \"/srv/t\"\nconsumes = [\"A\"]\n");
+        let seed = "repos:\n  - name: A\n    path: /srv/a\n    consumes: [T]\n";
+        let m = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Live);
+        assert!(tmpfiles(&m).iter().all(|l| !l.contains("repos.d/00-a.toml")), "{:?}", tmpfiles(&m));
+        assert!(m.warnings.iter().any(|w| w.contains("repos: A: not configured") && w.contains("cycle")), "{:?}", m.warnings);
+    }
+
     #[test]
     fn a_grant_the_seed_no_longer_makes_is_removed() {
         let s = crate::testutil::Scratch::new("map-revoke");
-        s.write("etc/sudoers.d/50-instance-setup-op", b"op ALL=(ALL) ALL\n");
+        s.write(
+            "etc/sudoers.d/50-instance-setup-op",
+            b"# instance-setup: sudo for op\nop ALL=(ALL) ALL\n",
+        );
         s.write(
             "etc/sudoers.d/50-instance-setup-keep",
-            b"keep ALL=(ALL) ALL\n",
+            b"# instance-setup: sudo for keep\nkeep ALL=(ALL) ALL\n",
         );
         s.write("etc/sudoers.d/10-image", b"%wheel ALL=(ALL) ALL\n");
         let old = cloud_config::Repo {

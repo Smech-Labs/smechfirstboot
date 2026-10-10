@@ -30,8 +30,11 @@ use crate::interpret::cloud_config::Repo;
 const REPOS_D: &str = "/etc/pkg/repos.d";
 const PKG_DIR: &str = "/etc/pkg";
 
-/// First line of every drop-in this writes, so a later run can tell its own.
+/// First line of every drop-in a live run writes, so a later run can tell
+/// its own. A bake writes [`OFFLINE_HEADER`] instead: a seed found at boot
+/// rewrites or revokes only what an earlier boot wrote, never the bake.
 const HEADER: &str = "# Written by instance-setup from the instance seed.";
+const OFFLINE_HEADER: &str = "# Written by instance-setup --offline from the install seed.";
 
 /// The name becomes part of a filename, so it is restricted, not sanitised:
 /// `../../etc/passwd` would otherwise be a file written as root.
@@ -63,8 +66,13 @@ pub fn anchor_path(name: &str) -> String {
 /// Key order follows the man page's EXAMPLES so a hand-written file and a
 /// seeded one diff cleanly.
 pub fn render(repo: &Repo, anchor: Option<&str>) -> String {
+    render_for(repo, anchor, false)
+}
+
+/// [`render`], with the header that marks a bake when `offline`.
+pub fn render_for(repo: &Repo, anchor: Option<&str>, offline: bool) -> String {
     let mut out = String::new();
-    out.push_str(HEADER);
+    out.push_str(if offline { OFFLINE_HEADER } else { HEADER });
     out.push('\n');
     out.push_str(&format!("name = \"{}\"\n", escape_toml(&repo.name)));
 
@@ -118,22 +126,27 @@ fn escape_toml(s: &str) -> String {
 }
 
 /// One drop-in already on the target, as pkg will load it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Configured {
     pub name: String,
     pub enabled: bool,
     /// On-target path, comparable with [`dropin_path`].
     pub path: String,
-    /// Written by an earlier run: rewritten or revoked by this one.
+    /// Written by an earlier live run: rewritten or revoked by this one. A
+    /// bake's drop-in is not.
     pub ours: bool,
+    /// The names its `consumes` line lists.
+    pub consumes: Vec<String>,
+    /// The `tuf_root` path it names.
+    pub tuf_root: Option<String>,
 }
 
 /// The drop-ins already configured on the target.
 ///
-/// A line scan rather than a TOML parser: only `name` and `enabled` are
-/// wanted, and a TOML dependency to read two keys is the drift PLAN.md 7
-/// exists to prevent. A drop-in this scan misreads costs a warning and a
-/// skipped repository, never a wrong file.
+/// A line scan rather than a TOML parser: only `name`, `enabled`,
+/// `consumes` and `tuf_root` are wanted, and a TOML dependency to read four
+/// keys is the drift PLAN.md 7 exists to prevent. A drop-in this scan
+/// misreads costs a warning and a skipped repository, never a wrong file.
 pub fn configured(root: &Path) -> Vec<Configured> {
     let dir = root.join(REPOS_D.trim_start_matches('/'));
     // A missing directory means no configured repositories, not an error.
@@ -150,28 +163,37 @@ pub fn configured(root: &Path) -> Vec<Configured> {
         let Ok(text) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
+        let quoted = |v: &str| -> Option<String> {
+            v.strip_prefix('"')
+                .and_then(|r| r.split('"').next())
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+        };
         let mut name = None;
         let mut enabled = true;
+        let mut consumes = Vec::new();
+        let mut tuf_root = None;
         for line in text.lines() {
             match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
-                Some(("name", v)) if name.is_none() => {
-                    name = v
-                        .strip_prefix('"')
-                        .and_then(|r| r.split('"').next())
-                        .filter(|n| !n.is_empty())
-                        .map(str::to_string);
-                }
+                Some(("name", v)) if name.is_none() => name = quoted(v),
                 Some(("enabled", v)) => enabled = !v.starts_with("false"),
+                Some(("tuf_root", v)) => tuf_root = quoted(v),
+                Some(("consumes", v)) => {
+                    consumes = v
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .split(',')
+                        .filter_map(|n| quoted(n.trim()))
+                        .collect();
+                }
                 _ => {}
             }
         }
         if let Some(name) = name {
-            out.push(Configured {
-                name,
-                enabled,
-                path: format!("{REPOS_D}/{file}"),
-                ours: text.lines().next() == Some(HEADER),
-            });
+            let path = format!("{REPOS_D}/{file}");
+            let ours = text.lines().next() == Some(HEADER)
+                && !crate::offline::predates_bake(root, &entry.path());
+            out.push(Configured { name, enabled, path, ours, consumes, tuf_root });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -260,10 +282,18 @@ pub fn settle(repos: &[&Repo], configured: &[Configured]) -> Vec<(usize, String)
             continue;
         }
 
+        // The target's own drop-ins close cycles too: a seed repo consuming
+        // one that already consumes it.
         let edges = |n: &str| -> Vec<&str> {
             kept.iter()
                 .find(|(_, r)| r.enabled && r.name == n)
                 .map(|(_, r)| r.consumes.iter().map(String::as_str).collect())
+                .or_else(|| {
+                    configured
+                        .iter()
+                        .find(|c| c.enabled && c.name == n && !rewritten(c))
+                        .map(|c| c.consumes.iter().map(String::as_str).collect())
+                })
                 .unwrap_or_default()
         };
         let cyclic: Vec<usize> = kept
@@ -425,6 +455,7 @@ mod tests {
             enabled,
             path: format!("{REPOS_D}/{file}"),
             ours: false,
+            ..Configured::default()
         }
     }
 

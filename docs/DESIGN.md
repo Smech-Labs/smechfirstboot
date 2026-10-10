@@ -752,6 +752,14 @@ binary reads, rather than a unit drop-in written by offline mode, because a
 drop-in would have to restate `ExecStart=` and would go stale the day the
 packaged unit's command line changes.
 
+A seed that one look does find is applied, but it revokes only what an
+earlier boot wrote. The bake writes a different first line into its sudoers
+and repos.d drop-ins (`# instance-setup --offline: ...`), and revocation reads
+it; a bake from before that line existed is told by its files being no newer
+than the marker. A cloud's user-data or the install medium's `cidata` left
+attached would otherwise remove the baked admin's sudo grant, on a locked-root
+install the only escalation there is.
+
 
 ## 12. Open
 

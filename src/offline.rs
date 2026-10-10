@@ -26,6 +26,17 @@ const USERDB: &str = "etc/userdb";
 /// waiting for a seed device that a baked root is not expected to carry.
 pub const BAKED_MARKER: &str = "etc/instance-setup/baked";
 
+/// Whether `file`, under `root`, was written by the bake rather than a later
+/// boot. Bakes before 0.4.9 wrote the live header; the marker is written
+/// last, so their files are no newer than it, and anything a boot wrote is.
+pub fn predates_bake(root: &Path, file: &Path) -> bool {
+    let mtime = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
+    match (mtime(&root.join(BAKED_MARKER)), mtime(file)) {
+        (Some(baked), Some(written)) => written <= baked,
+        _ => false,
+    }
+}
+
 type Chown<'a> = &'a dyn Fn(&Path, u32, u32) -> io::Result<()>;
 
 fn lchown(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
