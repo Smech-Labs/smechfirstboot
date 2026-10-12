@@ -11,10 +11,14 @@ Documentation=man:instance-setup(8)
 # in the sysinit phase, far earlier than ucd ever did.
 DefaultDependencies=no
 
-# The seed is a block device found by filesystem label, so udev must have had a
-# chance to create the by-label symlink; and /run must exist to write into.
+# The seed is a block device found by filesystem label, so udev must be running
+# to create the by-label symlink; and /run must exist to write into.
+# local-fs.target does not imply udevd: a boot that rebuilds the hwdb holds
+# udevd back for seconds, and the seed wait ran out before udev processed a
+# single device. See docs/DESIGN.md section 9.
 After=systemd-remount-fs.service
 After=local-fs.target
+After=systemd-udevd.service
 
 # Every consumer, by name. Ordering only -- none of these are Requires, so if
 # this unit fails the consumers still run and the instance still boots.

@@ -199,8 +199,8 @@ bake leaves the root as it found it.
 `--seed-timeout` *N*
 :   Seconds to wait for a seed device to show up. Default 5.
 
-    Why wait at all? This unit is ordered after `local-fs.target`, which is
-    *not* ordered after udev finishes coldplug. A seed on a device that's slow
+    Why wait at all? This unit starts once udevd is running, but *not* after
+    udev finishes coldplug. A seed on a device that's slow
     to appear can otherwise be missed. `0` turns the wait off, which is right
     for an image that never carries a seed.
 

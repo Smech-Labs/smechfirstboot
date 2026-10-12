@@ -39,7 +39,7 @@ use datasource::{Layout, Seed};
 const MOUNTPOINT: &str = "run/instance-setup/seed";
 
 /// How long to wait for a seed device, and how often to look.
-/// `local-fs.target` is not ordered after udev coldplug, so the by-label link
+/// The unit starts after udevd but not after coldplug, so the by-label link
 /// may not exist yet on the first look; see DESIGN.md section 9.
 const SEED_WAIT_DEFAULT: Duration = Duration::from_secs(5);
 const SEED_POLL: Duration = Duration::from_millis(100);

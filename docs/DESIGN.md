@@ -596,6 +596,18 @@ Verified on a real CD-ROM attachment, which matters because every earlier VM
 test attached the seed as `if=virtio` and so exercised `virtio_blk`, never
 `sr_mod`. A real OpenStack config drive is usually an ISO9660 CD-ROM.
 
+The wait only means something once udevd is running, and `local-fs.target`
+does not imply that. `systemd-udevd.service` is `After=systemd-hwdb-update.service`,
+which runs whenever `ConditionNeedsUpdate=/etc` holds and the image ships no
+`/usr/lib/udev/hwdb.bin` -- every boot of a live ISO, whose `/etc` is a fresh
+overlay. Rebuilding the hwdb from a CD took longer than the whole 5 second
+budget: a NoCloud seed on the generic ISO was never found, and with the hwdb
+update masked it appeared after 3.5s. So the unit is also
+`After=systemd-udevd.service`, which starts the clock when udev can act rather
+than when it is merely about to. It closes no cycle: udevd is ordered only
+after `systemd-sysusers.service` and the hwdb update, both already behind
+`local-fs.target`.
+
 
 ## 10. Kernel configuration this depends on
 

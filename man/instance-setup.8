@@ -205,8 +205,8 @@ then\.
 \f[B]\f[CB]\-\-seed\-timeout\f[B] \f[BI]N\f[B]\f[R]
 Seconds to wait for a seed device to show up\. Default 5\.
 .IP
-Why wait at all? This unit is ordered after \f[CR]local\-fs\.target\f[R], which is
-\f[I]not\f[R] ordered after udev finishes coldplug\. A seed on a device that's slow
+Why wait at all? This unit starts once udevd is running, but \f[I]not\f[R] after
+udev finishes coldplug\. A seed on a device that's slow
 to appear can otherwise be missed\. \f[CR]0\f[R] turns the wait off, which is right
 for an image that never carries a seed\.
 .IP
