@@ -62,8 +62,11 @@ ExecStart=/usr/bin/instance-setup --no-network
 TimeoutStartSec=90s
 
 # On a locked-root instance whose provisioning failed, the console is the only
-# window anyone has. Same reasoning ucd recorded, and it still holds.
-StandardOutput=journal+console
+# window anyone has. Same reasoning ucd recorded, and it still holds -- for
+# warnings and errors, which instance-setup writes to stderr. Routine progress
+# goes to stdout and the journal only: any console line during boot ends the
+# kernel's deferred framebuffer console takeover and wipes the firmware logo.
+StandardOutput=journal
 StandardError=journal+console
 
 [Install]

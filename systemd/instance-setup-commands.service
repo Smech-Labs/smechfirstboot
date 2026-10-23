@@ -25,8 +25,9 @@ RemainAfterExit=yes
 ExecStart=/usr/bin/instance-setup --run-commands
 
 # A failing seed command is logged and the rest still run; the process exits 0
-# regardless. PLAN.md section 9: fail loud, boot anyway.
-StandardOutput=journal+console
+# regardless. PLAN.md section 9: fail loud, boot anyway. Failures are on
+# stderr and reach the console; "ran" lines are on stdout and do not.
+StandardOutput=journal
 StandardError=journal+console
 TimeoutStartSec=300s
 

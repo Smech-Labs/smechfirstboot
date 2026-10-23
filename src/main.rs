@@ -92,6 +92,24 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 }
 
+/// Report routine progress: a line at info or notice.
+///
+/// The units send stdout to the journal only and stderr to the journal *and*
+/// the console. On a locked-root instance whose provisioning failed, the
+/// console is the only window anyone has, so warnings and errors stay on
+/// stderr. Routine progress goes to stdout: a console line during boot also
+/// ends the kernel's deferred framebuffer console takeover, which wipes the
+/// firmware logo, and a clean run is not worth that.
+///
+/// `--dump` prints its summary on stdout, so there progress stays on stderr.
+fn progress(args: &Args, line: std::fmt::Arguments) {
+    if args.mode == Mode::Dump {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+}
+
 /// Locate a seed and read its documents. A mounted seed is unmounted before
 /// this returns.
 fn acquire_seed(args: &Args) -> io::Result<Option<Seed>> {
@@ -117,9 +135,12 @@ fn acquire_seed_with(
     // DESIGN.md 11.4: with no hypervisor behind it, a stick labelled cidata
     // must not add accounts to an installed machine.
     if args.root.join(offline::BAKED_MARKER).exists() && !host_allows_search() {
-        eprintln!(
-            "<5>instance-setup: baked root on bare metal, not searching for a seed \
-             (instance-setup.seed=search to override)"
+        progress(
+            args,
+            format_args!(
+                "<5>instance-setup: baked root on bare metal, not searching for a seed \
+                 (instance-setup.seed=search to override)"
+            ),
         );
         return Ok(None);
     }
@@ -135,25 +156,34 @@ fn acquire_seed_with(
                 continue;
             };
             if waited {
-                eprintln!(
-                    "<5>instance-setup: {} appeared after {:.1}s",
-                    layout.label(),
-                    start.elapsed().as_secs_f32()
+                progress(
+                    args,
+                    format_args!(
+                        "<5>instance-setup: {} appeared after {:.1}s",
+                        layout.label(),
+                        start.elapsed().as_secs_f32()
+                    ),
                 );
             }
-            eprintln!(
-                "<6>instance-setup: {} seed on {}",
-                layout.label(),
-                device.display()
+            progress(
+                args,
+                format_args!(
+                    "<6>instance-setup: {} seed on {}",
+                    layout.label(),
+                    device.display()
+                ),
             );
             return acquire_from(&device, &args.root).map(Some);
         }
 
         if start.elapsed() >= timeout {
             if !timeout.is_zero() {
-                eprintln!(
-                    "<5>instance-setup: no seed device after {:.1}s",
-                    timeout.as_secs_f32()
+                progress(
+                    args,
+                    format_args!(
+                        "<5>instance-setup: no seed device after {:.1}s",
+                        timeout.as_secs_f32()
+                    ),
                 );
             }
             return Ok(None);
@@ -258,7 +288,7 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let Some(mut seed) = acquire_seed(args)? else {
         // Not an error. An instance booted with no seed attached is a normal
         // thing, and PLAN.md 5.3 has this running on every boot.
-        eprintln!("<5>instance-setup: no seed found, nothing to do");
+        println!("<5>instance-setup: no seed found, nothing to do");
         return Ok(ExitCode::SUCCESS);
     };
 
@@ -270,7 +300,7 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 
     let Some(user_data) = user_data else {
-        eprintln!("<5>instance-setup: seed carries no user-data, nothing to map");
+        println!("<5>instance-setup: seed carries no user-data, nothing to map");
         return Ok(ExitCode::SUCCESS);
     };
 
@@ -292,9 +322,9 @@ fn provision(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
 
     let written = sink::Sink::new(&args.root).apply(&mapped.outputs)?;
     for p in &written {
-        eprintln!("<6>instance-setup: wrote {}", p.display());
+        println!("<6>instance-setup: wrote {}", p.display());
     }
-    eprintln!(
+    println!(
         "<6>instance-setup: {} file(s) written, {} warning(s)",
         written.len(),
         mapped.warnings.len()
@@ -383,7 +413,7 @@ fn run_argv_list(commands: &[Vec<String>]) -> usize {
         // argv, never a shell: every element here came from an unauthenticated
         // seed.
         match std::process::Command::new(program).args(rest).status() {
-            Ok(st) if st.success() => eprintln!("<6>instance-setup: ran {program}"),
+            Ok(st) if st.success() => println!("<6>instance-setup: ran {program}"),
             Ok(st) => {
                 failed += 1;
                 eprintln!("<4>instance-setup: {program} exited {st}");
@@ -399,17 +429,16 @@ fn run_argv_list(commands: &[Vec<String>]) -> usize {
 
 /// Write the probe credential and report where it went.
 ///
-/// Logging goes to stderr with a syslog priority prefix, which the journal
-/// parses into a real priority. The unit sends stderr to journal *and* console:
-/// on a locked-root instance whose provisioning failed, the console is the only
-/// window anyone has.
+/// Logging carries a syslog priority prefix, which the journal parses into a
+/// real priority on either stream. See [`progress`] for which stream a line
+/// goes to.
 fn ordering_probe(args: &Args) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let sink = sink::Sink::new(&args.root);
     let line = format!("f {PROBE_MARKER} 0644 root root - instance-setup {VERSION}\n");
     let path = sink.write_credential(PROBE_CREDENTIAL, line.as_bytes())?;
 
-    eprintln!("<6>instance-setup: wrote {}", path.display());
-    eprintln!(
+    println!("<6>instance-setup: wrote {}", path.display());
+    println!(
         "<6>instance-setup: if ordering is correct, {PROBE_MARKER} exists once \
          systemd-tmpfiles-setup.service has run"
     );

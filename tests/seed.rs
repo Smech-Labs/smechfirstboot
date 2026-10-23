@@ -315,3 +315,25 @@ fn a_failed_run_is_logged_at_err() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.starts_with("<3>instance-setup: "), "{stderr}");
 }
+
+/// The units send stderr to the console and stdout to the journal only. A
+/// console line during boot wipes the firmware logo, so a clean run must put
+/// nothing on stderr.
+#[test]
+fn a_clean_run_keeps_progress_off_stderr() {
+    let s = Scratch::new("clean");
+    let ud = s.path().join("user-data");
+    std::fs::write(&ud, OS_USER).expect("write");
+    let out = Command::new(BIN)
+        .arg("--root")
+        .arg(s.path())
+        .arg("-u")
+        .arg(&ud)
+        .output()
+        .expect("run instance-setup");
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.is_empty(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("<6>instance-setup: wrote "), "{stdout}");
+}
