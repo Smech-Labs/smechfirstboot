@@ -171,7 +171,7 @@ pub fn map_with(
     reserve_seeded_ids(cfg, &mut alloc, &mut m);
 
     let group_gids = map_groups(cfg, &mut alloc, &mut m);
-    map_users(cfg, &mut alloc, &group_gids, sudoers, &mut m);
+    map_users(cfg, root, &mut alloc, &group_gids, sudoers, &mut m);
     map_hostname(cfg, &mut m);
     map_repos(cfg, root, &mut m);
     map_write_files(cfg, &mut m);
@@ -234,6 +234,21 @@ fn revoke_stale(root: &Path, m: &mut Mapped) {
     }
 }
 
+/// Whether the file at on-target `path` is the bake's: a regular file whose
+/// first line carries the `offline` marker, or the `live` one under a bake
+/// from before 0.4.9 that it predates.
+fn written_by_bake(root: &Path, path: &str, live: &str, offline: &str) -> bool {
+    let host = root.join(path.trim_start_matches('/'));
+    if !std::fs::symlink_metadata(&host).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&host) else {
+        return false;
+    };
+    let first = text.lines().next().unwrap_or("");
+    first.starts_with(offline) || (first.starts_with(live) && crate::offline::predates_bake(root, &host))
+}
+
 /// Whether the file at on-target `path` was written by an earlier boot:
 /// a regular file whose first line carries the live marker and that is
 /// newer than a bake.
@@ -286,6 +301,7 @@ fn map_groups<'a>(
 
 fn map_users(
     cfg: &CloudConfig,
+    root: &Path,
     alloc: &mut Allocator,
     group_gids: &BTreeMap<&str, u32>,
     sudoers: fn(&str) -> SudoersCheck,
@@ -345,7 +361,7 @@ fn map_users(
             value: userdb::user_record(user, uid, gid, extra),
         });
 
-        map_sudo(user, sudoers, m);
+        map_sudo(user, root, sudoers, m);
     }
 }
 
@@ -355,7 +371,7 @@ fn map_users(
 /// of the user loop so that a rejected drop-in returns from this and not from
 /// the loop body -- anything a later milestone appends per user would
 /// otherwise be skipped for exactly the users whose sudoers visudo refused.
-fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
+fn map_sudo(user: &User, root: &Path, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
     if user.sudo.is_empty() {
         return;
     }
@@ -370,9 +386,14 @@ fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
         return;
     }
 
+    let path = sudoers_path(&user.name);
+    // A boot that restates a baked grant keeps it the bake's: rewritten with
+    // the live marker, a later seed without it would revoke it.
     let marker = match m.target {
-        Target::Live => SUDOERS_LIVE_MARKER,
-        Target::Offline => SUDOERS_OFFLINE_MARKER,
+        Target::Live if !written_by_bake(root, &path, SUDOERS_LIVE_MARKER, SUDOERS_OFFLINE_MARKER) => {
+            SUDOERS_LIVE_MARKER
+        }
+        Target::Live | Target::Offline => SUDOERS_OFFLINE_MARKER,
     };
     let mut body = format!("{marker}{}\n", user.name);
     for line in &user.sudo {
@@ -398,7 +419,6 @@ fn map_sudo(user: &User, sudoers: fn(&str) -> SudoersCheck, m: &mut Mapped) {
         }
     }
 
-    let path = sudoers_path(&user.name);
     match m.file(&path, "0440", &body) {
         Ok(out) => m.push_file(out, &path),
         Err(why) => m.warn(format!("sudo: {}: drop-in not written: {why}", user.name)),
@@ -454,6 +474,9 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
     }
 
     let mut configured = repos::configured(root);
+    // A boot that names a baked drop-in again writes it as the bake's, so a
+    // later seed without it never revokes it.
+    let baked: Vec<String> = configured.iter().filter(|c| c.baked).map(|c| c.path.clone()).collect();
     // Live mode rewrites or revokes every drop-in an earlier run wrote, so
     // one at an old priority is no duplicate of the seed's new one.
     if m.target == Target::Live {
@@ -487,7 +510,7 @@ fn map_repos(cfg: &CloudConfig, root: &Path, m: &mut Mapped) {
             None => (None, None),
         };
         let dropin = repos::dropin_path(&repo.name, repo.priority);
-        let offline = m.target == Target::Offline;
+        let offline = m.target == Target::Offline || baked.contains(&dropin);
         match m.file(
             &dropin,
             "0644",
@@ -1296,6 +1319,37 @@ mod tests {
         assert!(later.warnings.is_empty(), "{:?}", later.warnings);
     }
 
+    /// F1 of the 2026-10-27 instance-setup review: a first boot with the
+    /// install seed still attached restated the baked grant and repository,
+    /// rewrote both with the live marker, and a later seed without them
+    /// revoked the admin's only sudo grant.
+    #[test]
+    fn a_boot_that_restates_a_bake_keeps_it_the_bakes() {
+        let s = crate::testutil::Scratch::new("map-restate");
+        let seed = "users:\n  - name: op\n    sudo: ALL=(ALL) ALL\nrepos:\n  - name: Base\n    path: /srv/base\n";
+        let write = |m: &Mapped| {
+            for out in &m.outputs {
+                if let Output::File { path, content, .. } = out {
+                    s.write(path.trim_start_matches('/'), content.as_bytes());
+                }
+            }
+        };
+        write(&map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Offline));
+        s.write(crate::offline::BAKED_MARKER, b"instance-setup 0.4.11\n");
+        age(&s.path(crate::offline::BAKED_MARKER), 60);
+
+        let first = map(&CloudConfig::parse(seed).expect("parse"), s.dir(), Target::Live);
+        apply_f(&s, &first);
+        let sudo = std::fs::read_to_string(s.path("etc/sudoers.d/50-instance-setup-op")).expect("sudo");
+        assert!(sudo.starts_with(SUDOERS_OFFLINE_MARKER), "{sudo}");
+        assert!(sudo.contains("op ALL=(ALL) ALL"), "{sudo}");
+        assert!(repos::configured(s.dir()).iter().all(|c| c.baked && !c.ours));
+
+        let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        let r: Vec<&str> = tmpfiles(&later).into_iter().filter(|l| l.starts_with("r ")).collect();
+        assert!(r.is_empty(), "{r:?}");
+    }
+
     /// Bakes before 0.4.9 wrote the live header; the marker the bake writes
     /// last tells their files from a later boot's.
     #[test]
@@ -1313,6 +1367,38 @@ mod tests {
         let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
         let r: Vec<&str> = tmpfiles(&later).into_iter().filter(|l| l.starts_with("r ")).collect();
         assert_eq!(r, ["r /etc/sudoers.d/50-instance-setup-two\n"]);
+    }
+
+    /// Lay down the `f+` lines of a live run as systemd-tmpfiles would.
+    fn apply_f(s: &crate::testutil::Scratch, m: &Mapped) {
+        let mut applied = 0;
+        for line in tmpfiles(m) {
+            let Some(rest) = line.strip_prefix("f+ ") else { continue };
+            let mut fields = rest.trim_end_matches('\n').splitn(6, ' ');
+            let path = fields.next().expect("path");
+            let arg = fields.nth(4).expect("argument");
+            let mut body = String::new();
+            let mut chars = arg.chars();
+            while let Some(c) = chars.next() {
+                match (c, c == '\\' || c == '%') {
+                    (_, false) => body.push(c),
+                    ('%', true) => body.push(chars.next().expect("%%")),
+                    (_, true) => match chars.next().expect("escape") {
+                        'n' => body.push('\n'),
+                        't' => body.push('\t'),
+                        'r' => body.push('\r'),
+                        'x' => {
+                            let hex: String = chars.by_ref().take(2).collect();
+                            body.push(char::from(u8::from_str_radix(&hex, 16).expect("hex")));
+                        }
+                        other => body.push(other),
+                    },
+                }
+            }
+            s.write(path.trim_start_matches('/'), body.as_bytes());
+            applied += 1;
+        }
+        assert!(applied > 0, "no f+ line in {:?}", tmpfiles(m));
     }
 
     /// Set `path`'s mtime `secs` seconds into the past.

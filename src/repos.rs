@@ -138,6 +138,9 @@ pub struct Configured {
     /// Written by an earlier live run: rewritten or revoked by this one. A
     /// bake's drop-in is not.
     pub ours: bool,
+    /// Written by a bake. A seed found at boot that names it again rewrites
+    /// it as the bake's, so it is never revoked.
+    pub baked: bool,
     /// The names its `consumes` line lists.
     pub consumes: Vec<String>,
     /// The `tuf_root` path it names.
@@ -194,9 +197,11 @@ pub fn configured(root: &Path) -> Vec<Configured> {
         }
         if let Some(name) = name {
             let path = format!("{REPOS_D}/{file}");
-            let ours = text.lines().next() == Some(HEADER)
-                && !crate::offline::predates_bake(root, &entry.path());
-            out.push(Configured { name, enabled, path, ours, consumes, tuf_root });
+            let first = text.lines().next();
+            let predates = crate::offline::predates_bake(root, &entry.path());
+            let ours = first == Some(HEADER) && !predates;
+            let baked = first == Some(OFFLINE_HEADER) || (first == Some(HEADER) && predates);
+            out.push(Configured { name, enabled, path, ours, baked, consumes, tuf_root });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));

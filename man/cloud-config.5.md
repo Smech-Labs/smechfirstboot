@@ -177,7 +177,10 @@ Drop it from the seed. Any `/etc/sudoers.d/50-instance-setup-*` that an
 earlier boot wrote and the current seed doesn't produce is removed on that
 boot, including one whose new body visudo refused. A boot with no seed at all
 changes nothing. A grant baked with `--offline` at install time is never
-removed by a seed found at boot; edit or delete that file by hand.
+removed by a seed found at boot; edit or delete that file by hand. A seed
+found at boot that names the baked account's sudo again rewrites the file
+with what it says, but it stays the bake's, so a later seed without it still
+leaves it alone.
 
 # GROUPS
 
@@ -307,7 +310,8 @@ A drop-in that an earlier boot's seed wrote, and the current one no longer
 produces, is removed with its trust anchor, the same way `sudo` grants are,
 unless another drop-in still consumes it: then it is kept, with a warning.
 Drop-ins that instance-setup(8) didn't write, or that `--offline` baked, are
-never touched.
+never removed. A seed found at boot that names a baked repository again
+rewrites its drop-in, which stays the bake's.
 
 A trust anchor over 4095 bytes can't be carried, and is reported. See NOTES in
 instance-setup(8).
