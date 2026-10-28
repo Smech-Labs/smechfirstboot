@@ -27,15 +27,35 @@ const USERDB: &str = "etc/userdb";
 /// waiting for a seed device that a baked root is not expected to carry.
 pub const BAKED_MARKER: &str = "etc/instance-setup/baked";
 
+/// The first release whose bake marks every file it writes as its own.
+const MARKS_ITS_FILES: (u32, u32, u32) = (0, 4, 9);
+
 /// Whether `file`, under `root`, was written by the bake rather than a later
 /// boot. Bakes before 0.4.9 wrote the live header; the marker is written
 /// last, so their files are no newer than it, and anything a boot wrote is.
+/// A later bake marks its own files, so a live-marked one is a boot's
+/// whatever its mtime: a boot clock behind the build host's would otherwise
+/// pass every file it wrote off as baked, and never revoke it.
 pub fn predates_bake(root: &Path, file: &Path) -> bool {
+    let marker = root.join(BAKED_MARKER);
+    if baked_by(&marker).is_some_and(|v| v >= MARKS_ITS_FILES) {
+        return false;
+    }
     let mtime = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
-    match (mtime(&root.join(BAKED_MARKER)), mtime(file)) {
+    match (mtime(&marker), mtime(file)) {
         (Some(baked), Some(written)) => written <= baked,
         _ => false,
     }
+}
+
+/// The release a bake marker names (`instance-setup X.Y.Z`), if it names one.
+fn baked_by(marker: &Path) -> Option<(u32, u32, u32)> {
+    use std::io::Read;
+    let mut body = Vec::new();
+    std::fs::File::open(marker).ok()?.take(256).read_to_end(&mut body).ok()?;
+    let line = std::str::from_utf8(&body).ok()?.lines().next()?;
+    let mut parts = line.strip_prefix("instance-setup ")?.trim().split('.').map(|p| p.parse().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
 type Chown<'a> = &'a dyn Fn(&Path, u32, u32) -> io::Result<()>;

@@ -1302,16 +1302,42 @@ mod tests {
     fn a_bake_from_before_the_offline_header_is_told_by_its_marker() {
         let s = crate::testutil::Scratch::new("map-oldbake");
         s.write("etc/sudoers.d/50-instance-setup-op", b"# instance-setup: sudo for op\nop ALL=(ALL) ALL\n");
-        s.write(crate::offline::BAKED_MARKER, b"");
+        s.write(crate::offline::BAKED_MARKER, b"instance-setup 0.4.8\n");
+        age(&s.path("etc/sudoers.d/50-instance-setup-op"), 60);
         let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
         assert!(!tmpfiles(&later).iter().any(|l| l.starts_with("r ")), "{:?}", tmpfiles(&later));
 
         // Written by a boot after the bake: newer than the marker, revoked.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         s.write("etc/sudoers.d/50-instance-setup-two", b"# instance-setup: sudo for two\ntwo ALL=(ALL) ALL\n");
+        age(&s.path(crate::offline::BAKED_MARKER), 30);
         let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
         let r: Vec<&str> = tmpfiles(&later).into_iter().filter(|l| l.starts_with("r ")).collect();
         assert_eq!(r, ["r /etc/sudoers.d/50-instance-setup-two\n"]);
+    }
+
+    /// Set `path`'s mtime `secs` seconds into the past.
+    fn age(path: &std::path::Path, secs: u64) {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(path).expect("open").set_modified(at).expect("mtime");
+    }
+
+    /// S1 of the 2026-10-27 instance-setup review: a 0.4.9+ bake marks its
+    /// own files, so a boot whose clock is behind the build host's still
+    /// revokes what it wrote, sudo grant and repository alike.
+    #[test]
+    fn a_boot_clock_behind_a_current_bake_still_revokes() {
+        let s = crate::testutil::Scratch::new("map-skew");
+        s.write(crate::offline::BAKED_MARKER, b"instance-setup 0.4.11\n");
+        s.write("etc/sudoers.d/50-instance-setup-op", b"# instance-setup: sudo for op\nop ALL=(ALL) ALL\n");
+        let base = cloud_config::Repo { name: "Base".into(), path: Some("/srv/base".into()), ..cloud_config::Repo::default() };
+        s.write("etc/pkg/repos.d/10-base.toml", repos::render(&base, None).as_bytes());
+        // The boot's clock read months before the bake's.
+        age(&s.path("etc/sudoers.d/50-instance-setup-op"), 200 * 86_400);
+        age(&s.path("etc/pkg/repos.d/10-base.toml"), 200 * 86_400);
+        assert!(repos::configured(s.dir()).iter().all(|c| c.ours));
+        let later = map(&CloudConfig::parse("hostname: vm1\n").expect("parse"), s.dir(), Target::Live);
+        let r: Vec<&str> = tmpfiles(&later).into_iter().filter(|l| l.starts_with("r ")).collect();
+        assert_eq!(r, ["r /etc/pkg/repos.d/10-base.toml\n", "r /etc/sudoers.d/50-instance-setup-op\n"]);
     }
 
     /// F7: a revoked repository's trust anchor goes with its drop-in.
