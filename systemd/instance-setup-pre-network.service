@@ -15,10 +15,13 @@ DefaultDependencies=no
 # to create the by-label symlink; and /run must exist to write into.
 # local-fs.target does not imply udevd: a boot that rebuilds the hwdb holds
 # udevd back for seconds, and the seed wait ran out before udev processed a
-# single device. See docs/DESIGN.md section 9.
+# single device. And after coldplug is triggered, so the devices present at
+# boot are in udev's queue before the seed wait looks at it: the wait only
+# counts time the queue is empty. See docs/DESIGN.md section 9.
 After=systemd-remount-fs.service
 After=local-fs.target
 After=systemd-udevd.service
+After=systemd-udev-trigger.service
 
 # Every consumer, by name. Ordering only -- none of these are Requires, so if
 # this unit fails the consumers still run and the instance still boots.

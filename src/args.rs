@@ -56,10 +56,10 @@ OPTIONS:
                       needing an edit then.
     --seed-timeout N  Seconds to wait for a seed device to appear (default 5,
                       or 0 on a root baked with --offline, which looks once).
-                      The unit starts once udevd is running, not after udev
-                      finishes coldplug, so a seed on a slow-to-appear device
-                      can be missed without this. 0 disables the wait, for images that
-                      never carry a seed.
+                      Only time udev has nothing queued counts, since the
+                      label is linked once udev has probed the device, and the
+                      search ends after 60s however busy udev stays. 0
+                      disables the wait, for images that never carry a seed.
     --run-commands    Run the commands a previous run derived from the seed.
                       Invoked by instance-setup-commands.service; not useful
                       by hand.

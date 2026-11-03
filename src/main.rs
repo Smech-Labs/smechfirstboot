@@ -38,10 +38,13 @@ use datasource::{Layout, Seed};
 /// test and in offline mode.
 const MOUNTPOINT: &str = "run/instance-setup/seed";
 
-/// How long to wait for a seed device, and how often to look.
-/// The unit starts after udevd but not after coldplug, so the by-label link
-/// may not exist yet on the first look; see DESIGN.md section 9.
+/// How long to wait for a seed device, and how often to look. The wait
+/// counts only time udev has nothing queued: the by-label link is made when
+/// udev has probed the device, which on a slow boot medium takes longer
+/// than the whole wait; see DESIGN.md section 9. However busy udev stays,
+/// the search ends at SEED_WAIT_MAX, inside the unit's TimeoutStartSec.
 const SEED_WAIT_DEFAULT: Duration = Duration::from_secs(5);
+const SEED_WAIT_MAX: Duration = Duration::from_secs(60);
 const SEED_POLL: Duration = Duration::from_millis(100);
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -113,15 +116,16 @@ fn progress(args: &Args, line: std::fmt::Arguments) {
 /// Locate a seed and read its documents. A mounted seed is unmounted before
 /// this returns.
 fn acquire_seed(args: &Args) -> io::Result<Option<Seed>> {
-    acquire_seed_with(args, datasource::devices_for_labels, host_allows_search)
+    acquire_seed_with(args, datasource::devices_for_labels, host_allows_search, datasource::udev_busy)
 }
 
-/// As [`acquire_seed`], with the by-label lookup and the host check injected
-/// so both run under test without a device.
+/// As [`acquire_seed`], with the by-label lookup, the host check and udev's
+/// queue injected so all three run under test without a device.
 fn acquire_seed_with(
     args: &Args,
     lookup: impl Fn(&[&str]) -> Vec<Option<std::path::PathBuf>>,
     host_allows_search: impl Fn() -> bool,
+    udev_busy: impl Fn() -> bool,
 ) -> io::Result<Option<Seed>> {
     // Explicit files win over a named drive, which wins over searching.
     if args.seed.user_data_file.is_some() {
@@ -147,6 +151,9 @@ fn acquire_seed_with(
 
     let timeout = seed_wait(args);
     let start = Instant::now();
+    // When udev was last seen with nothing queued and no label linked: the
+    // timeout runs from there, and starts over whenever udev is busy again.
+    let mut quiet_since = start;
     let mut waited = false;
     let labels: Vec<&str> = Layout::ALL.iter().map(|l| l.label()).collect();
     loop {
@@ -176,13 +183,18 @@ fn acquire_seed_with(
             return acquire_from(&device, &args.root).map(Some);
         }
 
-        if start.elapsed() >= timeout {
+        if !timeout.is_zero() && udev_busy() {
+            quiet_since = Instant::now();
+        }
+        let capped = start.elapsed() >= SEED_WAIT_MAX;
+        if quiet_since.elapsed() >= timeout || capped {
             if !timeout.is_zero() {
                 progress(
                     args,
                     format_args!(
-                        "<5>instance-setup: no seed device after {:.1}s",
-                        timeout.as_secs_f32()
+                        "<5>instance-setup: no seed device after {:.1}s{}",
+                        start.elapsed().as_secs_f32(),
+                        if capped { ", udev still busy" } else { "" }
                     ),
                 );
             }
@@ -700,7 +712,7 @@ mod tests {
             }
             found
         };
-        let seed = acquire_seed_with(&a, lookup, || true)
+        let seed = acquire_seed_with(&a, lookup, || true, || false)
             .expect("acquire")
             .expect("found");
         assert_eq!(seed.layout, Layout::NoCloud);
@@ -721,6 +733,7 @@ mod tests {
                 vec![None; labels.len()]
             },
             || true,
+            || false,
         )
         .expect("acquire");
         assert!(got.is_none());
@@ -737,9 +750,54 @@ mod tests {
                 vec![None; labels.len()]
             },
             || true,
+            || false,
         );
         assert!(got.expect("acquire").is_none());
         assert_eq!(calls.get(), 1, "zero still looks once");
+    }
+
+    /// seed.slow-medium in ur-test: with the boot disk read at 1 MiB/s, udev
+    /// had the CD-ROM queued for longer than the whole wait, and the seed was
+    /// missed on about two boots in five. Time udev spends busy is not spent
+    /// waiting.
+    #[test]
+    fn the_seed_wait_does_not_run_while_udev_is_busy() {
+        let s = Scratch::new("busy");
+        s.write("drive/user-data", b"#cloud-config\n");
+        let mut a = args_at(s.dir());
+        a.seed_timeout = Some(Duration::from_millis(250));
+        let start = Instant::now();
+        let busy_for = Duration::from_millis(600);
+        let seed = acquire_seed_with(
+            &a,
+            |labels: &[&str]| {
+                let mut found = vec![None; labels.len()];
+                if start.elapsed() >= busy_for + Duration::from_millis(100) {
+                    found[1] = Some(s.path("drive"));
+                }
+                found
+            },
+            || true,
+            || start.elapsed() < busy_for,
+        )
+        .expect("acquire")
+        .expect("found once udev had processed it");
+        assert_eq!(seed.layout, Layout::NoCloud);
+
+        // Looking once means once, busy or not.
+        a.seed_timeout = Some(Duration::ZERO);
+        let calls = std::cell::Cell::new(0);
+        let got = acquire_seed_with(
+            &a,
+            |labels: &[&str]| {
+                calls.set(calls.get() + 1);
+                vec![None; labels.len()]
+            },
+            || true,
+            || true,
+        );
+        assert!(got.expect("acquire").is_none());
+        assert_eq!(calls.get(), 1);
     }
 
     /// SEC-6: a stick labelled cidata at a later boot of an installed bare
@@ -760,13 +818,13 @@ mod tests {
         };
 
         assert!(
-            acquire_seed_with(&a, lookup, || false)
+            acquire_seed_with(&a, lookup, || false, || false)
                 .expect("acquire")
                 .is_none()
         );
         assert_eq!(calls.get(), 0, "the label search ran");
         assert!(
-            acquire_seed_with(&a, lookup, || true)
+            acquire_seed_with(&a, lookup, || true, || false)
                 .expect("acquire")
                 .is_some()
         );
@@ -774,7 +832,7 @@ mod tests {
         // An explicit seed is the operator's choice, VM or not.
         a.seed.config_drive = Some(s.path("drive"));
         assert!(
-            acquire_seed_with(&a, lookup, || false)
+            acquire_seed_with(&a, lookup, || false, || false)
                 .expect("acquire")
                 .is_some()
         );
@@ -783,7 +841,7 @@ mod tests {
         std::fs::remove_file(s.path(offline::BAKED_MARKER)).expect("rm");
         a.seed.config_drive = None;
         assert!(
-            acquire_seed_with(&a, lookup, || false)
+            acquire_seed_with(&a, lookup, || false, || false)
                 .expect("acquire")
                 .is_some()
         );

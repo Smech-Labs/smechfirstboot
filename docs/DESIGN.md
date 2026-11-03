@@ -608,6 +608,26 @@ than when it is merely about to. It closes no cycle: udevd is ordered only
 after `systemd-sysusers.service` and the hwdb update, both already behind
 `local-fs.target`.
 
+Starting the clock when udev can act was still not enough on a slow boot
+medium. ur-test's `seed.slow-medium` boots the generic ISO with its disk read
+at 1 MiB/s and the seed on an unthrottled CD-ROM, and about two boots in five
+came up unseeded. The journal of one, read through the guest agent:
+`sr0` existed from early boot, udevd started at 19.98s, coldplug was triggered
+only at 21.45s, and at 25.0s the wait ended with "no seed device after 5.0s".
+Passing boots found the label 1.1 to 4.4s in. The device was there all along;
+what had not happened yet was udev probing it, and every helper that probe
+runs is paged in from the slow disk.
+
+So the wait counts only time udev has nothing queued (`/run/udev/queue`
+absent, what `udevadm settle` waits on): five seconds of udev idle with no
+label is a boot with no seed, however long udev took to get there. The unit
+is also `After=systemd-udev-trigger.service`, so the devices present at boot
+are queued before the first look and a queue that is empty means they have
+been processed. That closes no cycle either: the trigger is ordered only after
+udevd's own sockets. A wait that udev keeps busy ends at 60s regardless,
+inside the unit's 90s `TimeoutStartSec`. A seedless boot on a fast medium
+pays what it did: udev's queue empties in moments.
+
 
 ## 10. Kernel configuration this depends on
 

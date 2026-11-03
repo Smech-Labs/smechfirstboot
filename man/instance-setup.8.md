@@ -199,9 +199,12 @@ bake leaves the root as it found it.
 `--seed-timeout` *N*
 :   Seconds to wait for a seed device to show up. Default 5.
 
-    Why wait at all? This unit starts once udevd is running, but *not* after
-    udev finishes coldplug. A seed on a device that's slow
-    to appear can otherwise be missed. `0` turns the wait off, which is right
+    Why wait at all? The seed is found by its label, which udev links only
+    once it has probed the device, and that can take a while after this unit
+    starts. Only time udev has nothing queued counts towards *N*, so a slow
+    boot medium, which makes every probe slow, does not use up the wait
+    before the seed is looked at. However busy udev stays, the search ends
+    after 60 seconds. `0` turns the wait off, which is right
     for an image that never carries a seed.
 
     A root baked with `--offline` defaults to `0`. It still looks once, so a

@@ -205,9 +205,12 @@ then\.
 \f[B]\f[CB]\-\-seed\-timeout\f[B] \f[BI]N\f[B]\f[R]
 Seconds to wait for a seed device to show up\. Default 5\.
 .IP
-Why wait at all? This unit starts once udevd is running, but \f[I]not\f[R] after
-udev finishes coldplug\. A seed on a device that's slow
-to appear can otherwise be missed\. \f[CR]0\f[R] turns the wait off, which is right
+Why wait at all? The seed is found by its label, which udev links only
+once it has probed the device, and that can take a while after this unit
+starts\. Only time udev has nothing queued counts towards \f[I]N\f[R], so a slow
+boot medium, which makes every probe slow, does not use up the wait
+before the seed is looked at\. However busy udev stays, the search ends
+after 60 seconds\. \f[CR]0\f[R] turns the wait off, which is right
 for an image that never carries a seed\.
 .IP
 A root baked with \f[CR]\-\-offline\f[R] defaults to \f[CR]0\f[R]\. It still looks once, so a

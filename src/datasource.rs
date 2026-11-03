@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 /// maintained since long before that code was archived.
 const BY_LABEL: &str = "/dev/disk/by-label";
 
+/// Present while udevd has events it has not finished processing; what
+/// `udevadm settle` waits on.
+const UDEV_QUEUE: &str = "/run/udev/queue";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {
     /// OpenStack config drive, label `config-2`.
@@ -182,6 +186,13 @@ fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// on `cidata` is a no-seed boot.
 pub fn devices_for_labels(labels: &[&str]) -> Vec<Option<PathBuf>> {
     devices_for_labels_in(Path::new(BY_LABEL), labels)
+}
+
+/// Whether udev still has events to process, so that a label not linked yet
+/// may still be. A device's link is only made once udev has probed it, and
+/// on a slow boot medium every helper that probe runs is read from it.
+pub fn udev_busy() -> bool {
+    Path::new(UDEV_QUEUE).exists()
 }
 
 fn devices_for_labels_in(dir: &Path, labels: &[&str]) -> Vec<Option<PathBuf>> {
